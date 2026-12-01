@@ -36,6 +36,8 @@ def probe(com, wait):
             rx += com.read(4096)
             m = STOP.search(rx)
             if m:
+                # In ack mode it sends the reply again until it's acked
+                com.write(b"+")
                 return m.group(1).decode(errors="replace")
             time.sleep(0.01)
     return None
@@ -106,7 +108,8 @@ def request(com, body, noack, wait=2.0):
         for reply in rx.feed(com.read(4096)):
             if not noack:
                 com.write(b"+")
-            if reply[:1] != b"O":
+            # Not console output, or a stop reply answering one of the probe's queued '?'
+            if reply == b"OK" or reply[:1] not in (b"O", b"T", b"S"):
                 return reply
         time.sleep(0.005)
     return None
@@ -132,6 +135,15 @@ def carry(com, cli, session, verbose):
     for body in session.breaks.values():
         if request(com, body, session.noack) != b"OK":
             print(f"Breakpoint not put back: {body.decode(errors='replace')}", flush=True)
+    # The rest of the queued '?' answers mustn't reach the debugger after it resumes
+    drain = Packets()
+    end = time.time() + 0.5
+    while time.time() < end:
+        for reply in drain.feed(com.read(4096)):
+            if not session.noack:
+                com.write(b"+")
+            end = time.time() + 0.5
+        time.sleep(0.01)
     if verbose:
         print(f"< {stop}", flush=True)
     cli.sendall(rsp(stop.encode()))
@@ -164,14 +176,14 @@ def bridge(com, port, verbose=False):
                     if not data:
                         break
                     if verbose:
-                        print(f"> {data.decode(errors='replace')}", flush=True)
+                        print(f"{time.monotonic():.3f} > {data.decode(errors='replace')}", flush=True)
                     for body in to_stub.feed(data):
                         session.from_host(body)
                     com.write(data)
                 data = com.read(4096)
                 if data:
                     if verbose:
-                        print(f"< {data.decode(errors='replace')}", flush=True)
+                        print(f"{time.monotonic():.3f} < {data.decode(errors='replace')}", flush=True)
                     cli.sendall(data)
                     if any(resetting(body) for body in to_host.feed(data)):
                         if not carry(com, cli, session, verbose):

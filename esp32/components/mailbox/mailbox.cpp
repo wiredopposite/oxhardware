@@ -1,5 +1,6 @@
 #include <cstring>
 
+#include "chip_update.hpp"
 #include "esp_log.h"
 #include "fpga_link.hpp"
 #include "fpga_svc.hpp"
@@ -18,6 +19,7 @@ constexpr uint32_t FifoPort = 0x01;
 constexpr uint8_t CtrlEnable = 0x01;
 constexpr uint8_t CtrlResetReq = 0x02;
 constexpr uint8_t CtrlReady = 0x04;
+constexpr uint16_t TxSize = 512;
 constexpr TickType_t SendTimeout = pdMS_TO_TICKS(2000);
 // MBX_RX wakes the task; this is only the fallback if no interrupt comes
 constexpr TickType_t IdleCheck = pdMS_TO_TICKS(100);
@@ -85,6 +87,18 @@ bool Send()
     return true;
 }
 
+// Until the console has read everything sent, or stops reading
+void WaitTaken()
+{
+    const TickType_t start = xTaskGetTickCount();
+    State s;
+    while (ReadState(s) && !(s.Ctrl & CtrlResetReq) && s.TxFree < TxSize &&
+           xTaskGetTickCount() - start < SendTimeout) {
+        vTaskDelay(1);
+    }
+    ChipUpdate::ReplyTaken();
+}
+
 void Task(void *)
 {
     Drain();
@@ -113,7 +127,11 @@ void Task(void *)
             if (In.Complete()) {
                 Handle(In, Reply);
                 In.Reset();
-                if (!Send()) {
+                const bool sent = Send();
+                if (sent && ChipUpdate::ReplyAwaited()) {
+                    WaitTaken();
+                }
+                if (!sent) {
                     break;                      // the next pass sees RESET_REQ
                 }
             }

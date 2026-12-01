@@ -34,4 +34,7 @@ struct Stats {
 };
 void GetStats(Stats &s);
 
+// Once everything has set the FPGA up: from then on, a reload restarts the ESP32
+void MarkConfigured();
+
 }

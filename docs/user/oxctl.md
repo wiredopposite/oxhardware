@@ -131,7 +131,7 @@ These work with the console running.
 
 | Command | What it does |
 |---|---|
-| `update fpga FILE` | Writes a new FPGA bitstream and reloads the FPGA, which takes a few seconds. |
+| `update fpga FILE` | Writes a new FPGA bitstream, which takes a few seconds, then the FPGA reloads and the ESP32 restarts. |
 | `update esp32 FILE` | Writes new ESP32 firmware. The ESP32 restarts once it's written. |
 
 ## Controller and Bluetooth

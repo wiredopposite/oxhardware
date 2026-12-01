@@ -478,7 +478,8 @@ def cmd_update(link, a):
             pass
         raise
     print(f"{a.what} updated in {time.time() - t0:.1f} s"
-          + (", the ESP32 restarts" if a.what == "esp32" else ", FPGA reloaded"))
+          + (", the ESP32 restarts" if a.what == "esp32"
+             else ", the FPGA reloads and the ESP32 restarts"))
 
 def rom_entries(body):
     for k in range(0, len(body) - ROM_ENTRY.size + 1, ROM_ENTRY.size):

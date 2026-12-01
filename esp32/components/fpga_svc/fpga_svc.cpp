@@ -7,6 +7,7 @@
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "fpga_link.hpp"
 #include "host_link.hpp"
 
@@ -17,6 +18,8 @@ const char *Tag = "fpga_svc";
 using FpgaLink::Space;
 
 constexpr uint16_t RegIrq = 0x0010;
+constexpr uint16_t RegLpcStatus = 0x0021;
+constexpr uint8_t StConfigured = 0x10;
 
 // Also checked this often without an interrupt: IRQ_ENABLE is lost whenever the FPGA is
 // configured again, and the pin floats while it isn't configured
@@ -36,6 +39,7 @@ uint16_t Enable;
 TaskHandle_t Svc;
 Stats St;
 volatile bool Rearm;
+volatile bool Marked;
 
 // Level-triggered: the ISR masks itself and the task unmasks it once IRQ_STATUS is clear,
 // so a stuck or floating pin costs one wakeup per pass. Not an IRAM interrupt: it calls
@@ -98,6 +102,19 @@ int Service()
     return bits;
 }
 
+// A reloaded FPGA starts from its build parameters, without the banks and everything else
+// the ESP32 set up: a restart sets it up again, as after a bitstream update
+void CheckConfigured()
+{
+    uint8_t st;
+    if (!Marked || !FpgaLink::Read(Space::Regs, RegLpcStatus, &st, 1) || st == 0xFF ||
+        (st & StConfigured)) {
+        return;
+    }
+    ESP_LOGW(Tag, "FPGA reloaded: restarting to set it up again");
+    esp_restart();
+}
+
 void Task(void *)
 {
     for (;;) {
@@ -109,6 +126,7 @@ void Task(void *)
         int bits = -1;
         if (!CfgBus::Held() && CfgBus::Cdone()) {
             bits = Service();
+            CheckConfigured();
         }
         if (irq) {
             St.Interrupts++;
@@ -168,6 +186,12 @@ void Notify(uint16_t mask, TaskHandle_t task)
 void GetStats(Stats &s)
 {
     s = St;
+}
+
+void MarkConfigured()
+{
+    const uint8_t v = StConfigured;
+    Marked = FpgaLink::Write(Space::Regs, RegLpcStatus, &v, 1);
 }
 
 }

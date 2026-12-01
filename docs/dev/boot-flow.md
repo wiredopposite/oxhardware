@@ -107,6 +107,10 @@ Only one trial runs at a time, and a Loader upload is refused with `ProgrammerBu
 
 Slot 0 only ever gets a confirmed Loader, and the Loader only sends eject to a confirmed System, so neither can be replaced by an untested image.
 
+## FPGA reloads
+
+A reloaded FPGA starts from its build parameters: it serves the Loader, but without the banks the Loader reads, an armed trial or the console port. The ESP32 sets `CONFIGURED` in `LPC_STATUS` once it has set the FPGA up. If it later reads it clear, the FPGA was reloaded, and the ESP32 restarts to set it up again.
+
 ## Forced boots
 
 `oxctl rom boot` (or `Boot` from the console, see [Programmer protocol](programmer-protocol.md#commands)) arm a bank from the ESP32 and reset the console through the SMC, skipping the Loader's decision. The arm is one-shot as above, and failure detection applies. This also covers recovery when the Loader slot itself is unusable: the ESP32 can force-boot System, and can rewrite the Loader slot over the config bus.

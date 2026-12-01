@@ -31,9 +31,12 @@ module link_regs #(
     reg [7:0]  reset_count = 8'd0;
     reg        lreset_q = 1'b0;
     reg        served_any = 1'b0;
+    // Set by the ESP32 once it has set the FPGA up, so a reload shows
+    reg        configured = 1'b0;
 
     always @(posedge clk) begin
         lreset_q <= lreset_n;
+        if (wr && addr == 16'h0021) configured <= wdata[4];
         if (lreset_q && !lreset_n) begin
             reset_count <= reset_count + 1'b1;
             served_any  <= 1'b0;
@@ -54,7 +57,7 @@ module link_regs #(
             16'h0007: rdata <= BOARD_ID;
             16'h0008: rdata <= FEATURES[7:0];
             16'h0009: rdata <= FEATURES[15:8];
-            16'h0021: rdata <= {4'd0, armed, served_any, lclk_running, lreset_n};
+            16'h0021: rdata <= {3'd0, configured, armed, served_any, lclk_running, lreset_n};
             16'h0024: rdata <= reset_count;
             default:  rdata <= 8'd0;
         endcase

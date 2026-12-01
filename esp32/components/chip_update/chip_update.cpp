@@ -188,6 +188,29 @@ bool LooksLikeBitstream(Slot s)
     return false;
 }
 
+struct {
+    uint32_t Size;
+    uint32_t Crc;
+} Loaded;
+
+TaskHandle_t Reloader;
+
+void ReloadTask(void *)
+{
+    // Once the reply has been taken: the time limit is for a transport that can't tell
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
+    if (!Reload()) {
+        ESP_LOGE(Tag, "the new bitstream doesn't come up");
+        RestoreGood();
+    } else if (!StagedToGood(Loaded.Size, Loaded.Crc)) {
+        ESP_LOGW(Tag, "the new bitstream runs, but isn't kept as the good one");
+    } else {
+        ESP_LOGI(Tag, "bitstream updated (%lu bytes, CRC %08lX)", (unsigned long)Loaded.Size,
+                 (unsigned long)Loaded.Crc);
+    }
+    esp_restart();
+}
+
 Status CommitBitstream(uint32_t size, uint32_t crc)
 {
     uint32_t got;
@@ -219,16 +242,10 @@ Status CommitBitstream(uint32_t size, uint32_t crc)
         RestoreGood();
         return Status::FlashError;
     }
-    if (!Reload()) {
-        ESP_LOGE(Tag, "the new bitstream doesn't come up");
-        RestoreGood();
-        return Status::FlashError;
-    }
-    if (!StagedToGood(size, crc)) {
-        ESP_LOGW(Tag, "the new bitstream runs, but isn't kept as the good one");
-    }
-    ESP_LOGI(Tag, "bitstream updated (%lu bytes, CRC %08lX)", (unsigned long)size,
-             (unsigned long)crc);
+    // Reloading the FPGA drops the link the reply goes out on, and everything set up in
+    // it: that's done after the reply, and a restart sets the new one up
+    Loaded = {size, crc};
+    xTaskCreate(ReloadTask, "fpga_reload", 3072, nullptr, 1, &Reloader);
     return Status::Ok;
 }
 
@@ -441,6 +458,18 @@ Status Commit(uint32_t crc)
     }
     // Sectors never written were never erased: the whole image is CRC'd as stored
     return CommitBitstream(Up.Size, crc);
+}
+
+bool ReplyAwaited()
+{
+    return Reloader != nullptr;
+}
+
+void ReplyTaken()
+{
+    if (Reloader != nullptr) {
+        xTaskNotifyGive(Reloader);
+    }
 }
 
 void Abort()

@@ -72,15 +72,15 @@ Both report the OpenOX release they're built for, in `GetInfo`: `make VERSION=x.
 
 An entry is: role (1, the protocol's `Role`), bank (1, the `ACTIVE_BANK` format, `0xFF` unused), flags (1, `RomFlags`), reserved (1), size (4), CRC-32 (4), source CRC-32 (4), version (2), reserved (2) and name (32, NUL-padded). An entry's ID is its index, so IDs don't change when others are deleted.
 
-**Retail tables:** the data tables OpenOX's System BIOS is built from, taken from the user's own retail BIOS by the host and kept for the console. A 32KB area after the catalogue: a header sector, then up to 28KB of tables. The header is written last: magic `'X','T','B','L'`, size, CRC-32, source CRC-32 (of the BIOS they came from) and a check word. There's one copy, and an upload erases the header first, so one cut off leaves no tables until it's repeated.
+**Retail BIOS:** the user's 5838 BIOS, an entry with the Retail role. The console builds the System BIOS from it, unpacking the video and audio tables and the public key itself. It's never booted.
 
-**Allocation:** a Loader or System upload first drops the role's spare entries, keeping the current one, one on trial and one the running console is served from, and a committed Diag upload replaces the old Diag. So each role holds its current image and at most one spare. An upload takes a free run of slots aligned to its size (256KB, 512KB or 1MB). Slots in the catalogue, the active, default and armed banks are never used. Of the free runs it picks the one whose 512KB and 1MB blocks are most used, so small images pack together and 1MB runs stay open.
+**Allocation:** a Loader or System upload first drops the role's spare entries, keeping the current one, one on trial and one the running console is served from, and a committed Diag or Retail upload replaces the old one. So each role holds its current image and at most one spare. An upload takes a free run of slots aligned to its size (256KB, 512KB or 1MB). Slots in the catalogue, the active, default and armed banks are never used. Of the free runs it picks the one whose 512KB and 1MB blocks are most used, so small images pack together and 1MB runs stay open.
 
 **Mirrors:** an image that repeats its first 256KB or 512KB is stored as that, and its other slots stay free. The console reads the same bytes, since the bank mirrors through the 1MB window. The entry's size and CRC are those of the stored image.
 
 **Compaction:** when no aligned run is free but moving entries would make one, an upload fails with `Fragmented` instead of `NoSpace`. `Compact` then empties the aligned run that needs the fewest slots moved, one entry per request, largest first. Entries in the active, default and armed banks are never moved. Each move copies the entry, checks its CRC, then saves the catalogue, so a power loss before the save leaves the old entry in use.
 
-**Boots:** after every catalogue change the ESP32 sets the FPGA's user, System and Diag banks from it, and the default bank: the current Loader, or the current System when there's no Loader. A watcher task judges every armed boot and follows trial updates, as [Boot flow](boot-flow.md#failed-boots) describes. The `LRESET#` and boot control interrupts wake it, and it polls every 50ms while a boot is being timed.
+**Boots:** after every catalogue change the ESP32 sets the FPGA's user, System and Diag banks from it. The FPGA serves the Loader from slot 0 by itself. A watcher task judges every armed boot, follows trial updates and copies a confirmed Loader to slot 0, as [Boot flow](boot-flow.md#failed-boots) describes. The `LRESET#` and boot control interrupts wake it, and it polls every 50ms while a boot is being timed.
 
 ## FPGA access
 

@@ -217,7 +217,7 @@ module top_lpc_com (
     bank_ctrl u_bank (
         .clk(clk), .wr(l_wr && l_space == 3'd0), .addr(l_addr[15:0]), .wdata(l_wdata),
         .rdata(bank_rdata), .hit(bank_hit),
-        .lreset_n(lrst_s[1]), .served_pulse(served_pulse), .served_addr(st_addr),
+        .lreset_n(lrst_s[1]), .served_pulse(served_pulse),
         .cp_tog(bc_tog), .cp_off(bc_off), .cp_data(bc_data),
         .irq_set({7'd0, lclk_chg, 2'd0, mbx_irq, 1'b0, usb_irq, 3'd0}),
         .lpc_ctrl(lpc_ctrl), .bank_base(bank_base), .bank_size(bank_size),

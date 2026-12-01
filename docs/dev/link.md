@@ -87,10 +87,9 @@ Space 0. 8-bit registers, multi-byte ones little-endian and committed when the h
 |---|---|---|---|
 | `0x20` | `LPC_CTRL` | RW | Bit 0 serving on, 2 `LFRAME#` abort, 3 arm at reset (self-clearing), 4 I/O ports on |
 | `0x21` | `LPC_STATUS` | RO | Bit 0 `LRESET#`, 1 LCLK running, 2 served a read since reset, 3 a bank is armed |
-| `0x22` | `ACTIVE_BANK` | RW | Bits 5:0 slot (256KB units from the ROM base), bits 7:6 size (0 256KB, 1 512KB, 2 1MB). The slot is aligned to the size |
+| `0x22` | `ACTIVE_BANK` | RW | Bits 5:0 slot (256KB units from the ROM base), bits 7:6 size (0 256KB, 1 512KB, 2 1MB). The slot is aligned to the size. Set to 0, the Loader, at every reset with nothing armed |
 | `0x23` | `PENDING_BANK` | RW | The same format. Served for one boot after an arm |
 | `0x24` | `LPC_RESET_COUNT` | RO | Wraps |
-| `0x27` | `DEFAULT_BANK` | RW | Served after a reset with nothing armed: the Loader |
 | `0x38`-`0x39` | `BOOTCTL_BASE` | RW | The boot control port's I/O base, `0x00E0` by default |
 | `0x3A` | `BOOT_FLAGS` | RW | See [Boot flow](boot-flow.md#boot-control-port). Writing bit 2 sets `TRIAL_PENDING`, bit 3 sets `LAST_FAILED`, bit 6 clears `TRIAL_CONFIRMED`. Other bits are ignored |
 | `0x3B` | `USER_BANK` | RW | The power-button ROM |
@@ -198,7 +197,9 @@ On the UPduino's 4MB flash:
 | `0x000000` | 128KB | Bitstream |
 | `0x022000` | 4KB | ROM catalogue, copy A |
 | `0x023000` | 4KB | ROM catalogue, copy B |
-| `0x024000` | 32KB | Retail tables |
+| `0x024000` | 32KB | Unused |
 | `0x040000` | 3.75MB | ROM slots: 15 × 256KB |
 
-On a 16MB flash, the catalogue copies are at `0x042000` and `0x043000`, the tables at `0x044000`, and the ROM slots start at `0x100000` (60 slots). The ESP32 picks the layout from the flash's JEDEC size. The catalogue and tables are described in [ESP32](esp32.md#rom-library).
+Over 4MB, the catalogue copies are at `0x042000` and `0x043000`, and the ROM slots start at `0x100000`: 28 slots on 8MB, 60 on 16MB. The ESP32 picks the layout from the flash's JEDEC size.
+
+The first 12 slots belong to the roles ([Boot flow](boot-flow.md#rom-roles)): 0 the Loader, which the FPGA serves by default; 1 a Loader update being tried; 2 Diag; 3 Retail; 4–7 and 8–11 System A and B. User ROMs take the rest. The catalogue is described in [ESP32](esp32.md#rom-library).

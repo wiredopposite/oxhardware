@@ -6,7 +6,7 @@
 namespace OxProg {
 // "OXFP" in byte order
 inline constexpr uint32_t Magic = 0x5046584F;
-inline constexpr uint16_t Version = 3;
+inline constexpr uint16_t Version = 4;
 inline constexpr uint16_t PayloadMax = 4 * 1024;
 inline constexpr uint32_t NameMax = 32;
 
@@ -103,22 +103,23 @@ enum class Role : uint8_t {
     Loader,
     System,
     Diag,
+    // A retail 5838 BIOS, what the System BIOS is built from. Never served.
+    Retail,
     Count
 };
 
 enum class UploadType : uint8_t {
-    RetailTables,
     UserRom,
     LoaderRom,
     SystemRom,
     DiagRom,
+    RetailRom,
     Esp32Firmware,
     FpgaBitstream,
     Count
 };
 
 enum class DownloadType : uint8_t {
-    RetailTables,
     Rom,
     ActiveRom,
     Count
@@ -214,8 +215,6 @@ struct Info {
     uint8_t  SlotCount;
     uint8_t  FreeSlots;
     uint32_t FlashSize;
-    uint32_t RetailTablesSize;
-    uint32_t RetailTablesSourceCrc32;
 };
 static_assert(sizeof(Info) <= PayloadMax);
 
@@ -226,8 +225,8 @@ struct RomEntry {
     uint8_t  Flags;
     uint32_t Size;
     uint32_t Crc32;
-    // What the image was made from, such as the CRC of the BIOS the tables
-    // came from. Chosen by whoever uploads it.
+    // What the image was made from, such as the CRC of the retail BIOS a
+    // System BIOS was built from. Chosen by whoever uploads it.
     uint32_t SourceCrc32;
     uint16_t Version;
     uint16_t Reserved;

@@ -57,8 +57,20 @@ bool LoadLayout()
     return true;
 }
 
+// docs/dev/boot-flow.md#rom-roles: the roles' slots are fixed, user ROMs take the rest.
+// The FPGA serves slot 0 after any reset with nothing armed. A new Loader is tried from
+// the stage slot and copied to slot 0 once it has confirmed.
+constexpr uint8_t LoaderSlot = 0;
+constexpr uint8_t StageSlot = 1;
+constexpr uint8_t DiagSlot = 2;
+constexpr uint8_t RetailSlot = 3;
+constexpr uint8_t SystemSlot[2] = {4, 8};
+constexpr uint8_t UserFirst = 12;
+constexpr uint8_t LoaderBank = MakeBank(LoaderSlot, SlotSize);
+constexpr uint8_t StageBank = MakeBank(StageSlot, SlotSize);
+
 constexpr uint32_t CatMagic = 0x43524F58;   // "XORC" in flash byte order
-constexpr uint16_t CatVersion = 1;
+constexpr uint16_t CatVersion = 2;          // 1: before the fixed slots
 constexpr uint32_t CatSector = 4096;
 constexpr uint8_t EntriesMax = 64;
 
@@ -121,16 +133,27 @@ bool Load()
     if (!LoadLayout()) {
         return false;
     }
+    if (L.Slots <= UserFirst) {
+        ESP_LOGE(Tag, "%u slots: too few for the fixed roles", L.Slots);
+        return false;
+    }
+    bool older = false;
     for (int k = 0; k < 2; k++) {
         // A read error is not an empty catalogue: never overwrite one we couldn't read
         if (!Nor::Read(L.CatAddr + k * CatSector, reinterpret_cast<uint8_t *>(&Tmp),
                        sizeof(Tmp))) {
             return false;
         }
+        older |= Tmp.Magic == CatMagic && Tmp.Version < CatVersion;
         if (CopyValid(Tmp) && (Copy < 0 || int32_t(Tmp.Sequence - Cat.Sequence) > 0)) {
             Cat = Tmp;
             Copy = k;
         }
+    }
+    // Its entries may sit in the roles' slots: not started over without being told to
+    if (Copy < 0 && older) {
+        ESP_LOGE(Tag, "catalogue from before the fixed slots: download the ROMs, erase it");
+        return false;
     }
     if (Copy < 0) {
         ESP_LOGI(Tag, "no catalogue: starting an empty one");
@@ -166,34 +189,6 @@ bool Save()
     }
     Copy = k;
     return true;
-}
-
-// The tables the System BIOS is built from, kept for the console after the catalogue: a
-// header sector written last, then the tables. There's one copy, so an upload cut off
-// leaves none and the host uploads them again.
-constexpr uint32_t TablesMagic = 0x4C425458;    // "XTBL" in flash byte order
-constexpr uint32_t TablesArea = 32 * 1024;
-constexpr uint32_t TablesMax = TablesArea - CatSector;
-
-#pragma pack(push, 1)
-struct TablesHeader {
-    uint32_t Magic;
-    uint32_t Size;
-    uint32_t Crc32;
-    uint32_t SourceCrc32;
-    uint32_t Check;
-};
-#pragma pack(pop)
-
-uint32_t TablesAddr() { return L.CatAddr + 2 * CatSector; }
-uint32_t TablesData() { return TablesAddr() + CatSector; }
-
-bool ReadTables(TablesHeader &h)
-{
-    return Nor::Read(TablesAddr(), reinterpret_cast<uint8_t *>(&h), sizeof(h)) &&
-           h.Magic == TablesMagic &&
-           h.Check == (~TablesMagic ^ h.Size ^ h.Crc32 ^ h.SourceCrc32) && h.Size != 0 &&
-           h.Size <= TablesMax;
 }
 
 int FindFlag(Role kind, uint8_t flag)
@@ -238,8 +233,8 @@ uint64_t SlotMask(uint8_t bank)
 uint32_t Slots(const CatEntry &e) { return e.Size / SlotSize; }
 
 constexpr uint16_t RegLpcCtrl = 0x0020;
+constexpr uint16_t RegActive = 0x0022;
 constexpr uint16_t RegPending = 0x0023;
-constexpr uint16_t RegDefault = 0x0027;
 constexpr uint16_t RegBootFlags = 0x003A;
 constexpr uint16_t RegUserBank = 0x003B;
 constexpr uint8_t CtrlArm = 0x08;
@@ -256,16 +251,16 @@ constexpr uint8_t FlagTrialPending = 0x20;
 constexpr uint8_t FlagTrialConfirmed = 0x40;
 
 struct Banks {
-    uint8_t Ctrl, Status, Active, Pending, Resets, Default;
+    uint8_t Ctrl, Status, Active, Pending, Resets;
 };
 
 bool ReadBanks(Banks &b)
 {
-    uint8_t r[8];
+    uint8_t r[5];
     if (!FpgaLink::Read(Space::Regs, RegLpcCtrl, r, sizeof(r))) {
         return false;
     }
-    b = {r[0], r[1], r[2], r[3], r[4], r[7]};
+    b = {r[0], r[1], r[2], r[3], r[4]};
     return true;
 }
 
@@ -297,18 +292,36 @@ uint64_t CatSlots()
     return used;
 }
 
-// What the FPGA serves now, by default and on the armed boot: never written, and the
-// entries there never moved
-bool PinnedSlots(uint64_t &pinned)
+// What the FPGA serves now and on the armed boot
+bool ServedSlots(uint64_t &served)
 {
     Banks b;
     if (!ReadBanks(b)) {
         return false;
     }
-    pinned = SlotMask(b.Active) | SlotMask(b.Default);
-    if (b.Status & StatusArmed) {
-        pinned |= SlotMask(b.Pending);
+    // Off, the next power-on serves the active bank: one whose entry is gone goes back to
+    // the Loader
+    if (!(b.Status & (StatusLreset | StatusLclk)) && b.Active != LoaderBank &&
+        FindBank(b.Active) == NoEntry &&
+        FpgaLink::Write(Space::Regs, RegActive, &LoaderBank, 1)) {
+        ESP_LOGI(Tag, "slot %u has no entry: the Loader is served", BankSlot(b.Active));
+        b.Active = LoaderBank;
     }
+    served = SlotMask(b.Active);
+    if (b.Status & StatusArmed) {
+        served |= SlotMask(b.Pending);
+    }
+    return true;
+}
+
+// Never given to a user ROM, and the entries there never moved: the roles' slots and
+// what the FPGA serves
+bool PinnedSlots(uint64_t &pinned)
+{
+    if (!ServedSlots(pinned)) {
+        return false;
+    }
+    pinned |= Run(0, UserFirst);
     return true;
 }
 
@@ -410,24 +423,26 @@ bool PlanCompact(uint32_t n, uint64_t &run, int &moves)
 
 uint8_t CopyBuf[4096];
 
+bool CopyImage(uint32_t from, uint32_t to, uint32_t size, uint32_t crc, uint8_t (&buf)[4096])
+{
+    if (!Nor::Erase(to, size)) {
+        return false;
+    }
+    for (uint32_t off = 0; off < size; off += sizeof(buf)) {
+        if (!Nor::Read(from + off, buf, sizeof(buf)) || !Nor::Write(to + off, buf, sizeof(buf))) {
+            return false;
+        }
+    }
+    uint32_t got;
+    return Nor::Crc32(to, size, &got) && got == crc;
+}
+
 // Copies an entry to dest and verifies it before the catalogue points there; the old
 // slots keep their contents until something reuses them
 Status Move(int id, uint8_t dest)
 {
     CatEntry &e = Cat.Entry[id];
-    const uint32_t from = BankAddr(e.Bank);
-    const uint32_t to = BankAddr(dest);
-    if (!Nor::Erase(to, e.Size)) {
-        return Status::FlashError;
-    }
-    for (uint32_t off = 0; off < e.Size; off += sizeof(CopyBuf)) {
-        if (!Nor::Read(from + off, CopyBuf, sizeof(CopyBuf)) ||
-            !Nor::Write(to + off, CopyBuf, sizeof(CopyBuf))) {
-            return Status::FlashError;
-        }
-    }
-    uint32_t crc;
-    if (!Nor::Crc32(to, e.Size, &crc) || crc != e.Crc32) {
+    if (!CopyImage(BankAddr(e.Bank), BankAddr(dest), e.Size, e.Crc32, CopyBuf)) {
         return Status::FlashError;
     }
     const uint8_t old = e.Bank;
@@ -447,14 +462,6 @@ void Apply()
                              bank(FindFlag(Role::System, RomCurrent)),
                              bank(FindFlag(Role::Diag, RomCurrent))};
     FpgaLink::Write(Space::Regs, RegUserBank, regs, 3);
-    // Without a Loader, System: never the FPGA's own slot 0, which may hold no entry
-    int dflt = FindFlag(Role::Loader, RomCurrent);
-    if (dflt == NoEntry) {
-        dflt = FindFlag(Role::System, RomCurrent);
-    }
-    if (dflt != NoEntry) {
-        FpgaLink::Write(Space::Regs, RegDefault, &Cat.Entry[dflt].Bank, 1);
-    }
 }
 
 void TrialCancel();
@@ -615,8 +622,6 @@ constexpr int64_t BootFragWindowUs = 2 * 1000 * 1000;
 constexpr uint8_t BootFragResets = 4;              // the SMC retries in bursts of 4
 constexpr int64_t BootUpUs = 5 * 1000 * 1000;
 
-constexpr uint16_t RegActive = 0x0022;
-
 struct BootWatch {
     bool On;
     bool Up;
@@ -626,6 +631,7 @@ struct BootWatch {
     int64_t WindowStart;
     int64_t Start;          // when it last came out of reset
     int64_t LowSince;       // 0 while running
+    uint32_t Config;        // CfgBus::Configs() when the watch started
 } Bw;
 
 // Only the arm itself: a trial or LAST_FAILED is left as it is
@@ -681,10 +687,10 @@ void BootFail()
 }
 
 // Served from the next power-on, which has no reset edge to pick it up
-void BackToLoader(const Banks &b)
+void BackToLoader()
 {
     DisarmIf(Bw.Bank);
-    FpgaLink::Write(Space::Regs, RegActive, &b.Default, 1);
+    FpgaLink::Write(Space::Regs, RegActive, &LoaderBank, 1);
     Bw.On = false;
 }
 
@@ -698,9 +704,15 @@ void BootStep()
     if (!CfgBus::Cdone()) {
         return;
     }
+    const uint32_t config = CfgBus::Configs();
     Banks b;
     uint8_t f;
     if (!ReadBanks(b) || !ReadFlags(f)) {
+        return;
+    }
+    // A reloaded FPGA counts resets from 0 again
+    if (CfgBus::Configs() != config || (Bw.On && Bw.Config != config)) {
+        Bw = {};
         return;
     }
     if (!(f & FlagTrial)) {
@@ -715,10 +727,10 @@ void BootStep()
     const bool running = b.Status & StatusLreset;
     if (!Bw.On) {
         // Also picks up a boot already running when the ESP32 started
-        if (!running || !(f & FlagArmedBoot) || b.Active == b.Default) {
+        if (!running || !(f & FlagArmedBoot) || b.Active == LoaderBank) {
             return;
         }
-        Bw = {true, false, b.Active, b.Resets, 0, now, now, 0};
+        Bw = {true, false, b.Active, b.Resets, 0, now, now, 0, config};
         ESP_LOGI(Tag, "slot %u booted, kept until the console is turned off", BankSlot(Bw.Bank));
     }
     if ((b.Status & StatusArmed) && b.Pending != Bw.Bank) {
@@ -754,12 +766,86 @@ void BootStep()
     }
     else if (now - Bw.LowSince >= BootOffUs) {
         ESP_LOGI(Tag, "console off: slot %u lets go", BankSlot(Bw.Bank));
-        BackToLoader(b);
+        BackToLoader();
         return;
     }
     // A reset takes the arm: it's put back for the next one. Held in reset, it applies at once
     if (!(b.Status & StatusArmed)) {
         ReArm(Bw.Bank);
+    }
+}
+
+bool UploadLive();
+
+bool InstallPending()
+{
+    const int id = FindFlag(Role::Loader, RomCurrent);
+    return id != NoEntry && Cat.Entry[id].Bank != LoaderBank;
+}
+
+uint8_t InstallBuf[4096];
+
+// The current Loader, once confirmed in the stage slot, is copied to slot 0. The stage slot
+// is armed meanwhile, so a reset or power-on during the copy gets the same image there.
+// Not while the old Loader runs from slot 0, nor while a booted BIOS is kept by its arm.
+// The copy takes seconds, so it runs without the lock: a Loader upload is refused until the
+// install is done, and nothing else uses these slots.
+void InstallStep()
+{
+    int id;
+    uint32_t size, crc;
+    {
+        Guard g;
+        if (!Loaded || !InstallPending() || Tr.Now != Phase::None || UploadLive() ||
+            CfgBus::Held() || !CfgBus::Cdone()) {
+            return;
+        }
+        Banks b;
+        if (!ReadBanks(b)) {
+            return;
+        }
+        const bool running = b.Status & StatusLreset;
+        if ((running && b.Active == LoaderBank) || (Bw.On && Bw.Bank != StageBank) ||
+            ((b.Ctrl & CtrlArm) && b.Pending != StageBank) || !ReArm(StageBank)) {
+            return;
+        }
+        id = FindFlag(Role::Loader, RomCurrent);
+        bool dropped = false;
+        for (int i = 0; i < EntriesMax; i++) {
+            CatEntry &e = Cat.Entry[i];
+            if (i != id && Valid(e) && (SlotMask(e.Bank) & SlotMask(LoaderBank))) {
+                e.Bank = NoBank;
+                dropped = true;
+            }
+        }
+        if (dropped && !Save()) {
+            return;
+        }
+        size = Cat.Entry[id].Size;
+        crc = Cat.Entry[id].Crc32;
+    }
+    ESP_LOGI(Tag, "installing the Loader from slot %u", StageSlot);
+    if (!CopyImage(BankAddr(StageBank), BankAddr(LoaderBank), size, crc, InstallBuf)) {
+        ESP_LOGE(Tag, "Loader install failed: the stage slot stays armed");
+        return;
+    }
+    Guard g;
+    CatEntry &e = Cat.Entry[id];
+    if (!Valid(e) || e.Bank != StageBank || e.Crc32 != crc || !(e.Flags & RomCurrent)) {
+        return;
+    }
+    e.Bank = LoaderBank;
+    if (!Save()) {
+        e.Bank = StageBank;
+        return;
+    }
+    ESP_LOGI(Tag, "Loader installed in slot %u", LoaderSlot);
+    Banks b;
+    if (!Bw.On && ReadBanks(b)) {
+        DisarmIf(StageBank);
+        if (!(b.Status & StatusLreset)) {
+            FpgaLink::Write(Space::Regs, RegActive, &LoaderBank, 1);
+        }
     }
 }
 
@@ -771,11 +857,14 @@ void WatchTask(void *)
     for (;;) {
         const bool busy = Tr.Now != Phase::None || Bw.On;
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(busy ? WatchPollMs : WatchIdleMs));
-        Guard g;
-        if (Tr.Now != Phase::None) {
-            TrialStep();
+        {
+            Guard g;
+            if (Tr.Now != Phase::None) {
+                TrialStep();
+            }
+            BootStep();
         }
-        BootStep();
+        InstallStep();
     }
 }
 
@@ -879,7 +968,6 @@ constexpr uint32_t Block = 64 * 1024;
 
 struct UploadState {
     bool Active;
-    bool Tables;
     Role Kind;
     uint8_t Bank;
     uint32_t Size;
@@ -906,7 +994,54 @@ bool UploadLive()
 bool SizeOk(Role kind, uint32_t size)
 {
     const bool std = size == SlotSize || size == 2 * SlotSize || size == 4 * SlotSize;
-    return (kind == Role::Loader || kind == Role::Diag) ? size == SlotSize : std;
+    return (kind == Role::Loader || kind == Role::Diag || kind == Role::Retail) ? size == SlotSize
+                                                                                : std;
+}
+
+// A role's upload goes to its fixed slot: System's to the one of its two without the current
+// image, a Loader's to the stage slot. The Diag and Retail images are replaced in place.
+Status RoleBank(Role kind, uint32_t size, uint8_t &bank)
+{
+    uint8_t slot;
+    switch (kind) {
+    case Role::Loader: slot = StageSlot; break;
+    case Role::Diag: slot = DiagSlot; break;
+    case Role::Retail: slot = RetailSlot; break;
+    case Role::System: {
+        const int cur = FindFlag(Role::System, RomCurrent);
+        const bool a = cur != NoEntry && BankSlot(Cat.Entry[cur].Bank) == SystemSlot[0];
+        slot = SystemSlot[a ? 1 : 0];
+        break;
+    }
+    default: return Status::BadCommand;
+    }
+    bank = MakeBank(slot, size);
+    uint64_t served;
+    if (!ServedSlots(served)) {
+        return Status::FlashError;
+    }
+    if (served & SlotMask(bank)) {
+        return Status::ProgrammerBusy;
+    }
+    bool changed = false;
+    for (int i = 0; i < EntriesMax; i++) {
+        CatEntry &e = Cat.Entry[i];
+        if (!Valid(e) || !(SlotMask(e.Bank) & SlotMask(bank))) {
+            continue;
+        }
+        if (Tr.Now != Phase::None && Tr.Entry == i) {
+            return Status::ProgrammerBusy;
+        }
+        if (kind == Role::System || kind == Role::Loader) {
+            if (e.Flags & RomCurrent) {
+                return Status::ProgrammerBusy;
+            }
+        }
+        ESP_LOGI(Tag, "entry %d dropped: the upload replaces it", i);
+        e.Bank = NoBank;
+        changed = true;
+    }
+    return (!changed || Save()) ? Status::Ok : Status::FlashError;
 }
 
 Status UploadBegin(const uint8_t *in, size_t len)
@@ -915,35 +1050,13 @@ Status UploadBegin(const uint8_t *in, size_t len)
     if (!Take(in, len, b)) {
         return Status::BadSize;
     }
-    if (b.Type == UploadType::RetailTables) {
-        if (b.ImageSize == 0 || b.ImageSize > TablesMax) {
-            return Status::BadSize;
-        }
-        if (UploadLive() || ChipUpdate::Active()) {
-            return Status::ProgrammerBusy;
-        }
-        const Status st = Ensure();
-        if (st != Status::Ok) {
-            return st;
-        }
-        // The old tables are gone from here on: the header is what makes them valid
-        if (!Nor::Erase(TablesAddr(), CatSector)) {
-            return Status::FlashError;
-        }
-        Up = {};
-        Up.Active = true;
-        Up.Tables = true;
-        Up.Size = b.ImageSize;
-        Up.Last = esp_timer_get_time();
-        ESP_LOGI(Tag, "retail tables upload, %lu bytes", (unsigned long)Up.Size);
-        return Status::Ok;
-    }
     Role kind;
     switch (b.Type) {
     case UploadType::UserRom: kind = Role::User; break;
     case UploadType::LoaderRom: kind = Role::Loader; break;
     case UploadType::SystemRom: kind = Role::System; break;
     case UploadType::DiagRom: kind = Role::Diag; break;
+    case UploadType::RetailRom: kind = Role::Retail; break;
     default: return Status::BadCommand;
     }
     if (!SizeOk(kind, b.ImageSize)) {
@@ -956,6 +1069,9 @@ Status UploadBegin(const uint8_t *in, size_t len)
     if (st != Status::Ok) {
         return st;
     }
+    if (kind == Role::Loader && InstallPending()) {
+        return Status::ProgrammerBusy;  // the stage slot holds the current one until then
+    }
     if (kind != Role::User) {
         DropSpares(kind);
     }
@@ -963,7 +1079,13 @@ Status UploadBegin(const uint8_t *in, size_t len)
         return Status::NoSpace;
     }
     uint8_t bank;
-    if (!Alloc(b.ImageSize, bank)) {
+    if (kind != Role::User) {
+        const Status rs = RoleBank(kind, b.ImageSize, bank);
+        if (rs != Status::Ok) {
+            return rs;
+        }
+    }
+    else if (!Alloc(b.ImageSize, bank)) {
         uint64_t run;
         int moves;
         return PlanCompact(b.ImageSize / SlotSize, run, moves) ? Status::Fragmented
@@ -995,11 +1117,10 @@ Status UploadWrite(const uint8_t *in, size_t len)
     if (off >= Up.Size || n > Up.Size - off) {
         return Status::BadOffset;
     }
-    const uint32_t base = Up.Tables ? TablesData() : BankAddr(Up.Bank);
-    const uint32_t unit = Up.Tables ? CatSector : Block;
-    for (uint32_t blk = off / unit; blk <= (off + n - 1) / unit; blk++) {
+    const uint32_t base = BankAddr(Up.Bank);
+    for (uint32_t blk = off / Block; blk <= (off + n - 1) / Block; blk++) {
         if (!(Up.Erased & (1u << blk))) {
-            if (!Nor::Erase(base + blk * unit, unit)) {
+            if (!Nor::Erase(base + blk * Block, Block)) {
                 return Status::FlashError;
             }
             Up.Erased |= 1u << blk;
@@ -1046,26 +1167,6 @@ Status UploadCommit(const uint8_t *in, size_t len, uint8_t *out, size_t &out_len
     }
     OxProg::UploadCommit c;
     Take(in, len, c);
-    if (Up.Tables) {
-        Up.Active = false;
-        uint32_t crc;
-        if (!Nor::Crc32(TablesData(), Up.Size, &crc)) {
-            return Status::FlashError;
-        }
-        if (crc != c.Crc32) {
-            ESP_LOGW(Tag, "retail tables CRC %08lX, expected %08lX", (unsigned long)crc,
-                     (unsigned long)c.Crc32);
-            return Status::CrcMismatch;
-        }
-        const TablesHeader h = {TablesMagic, Up.Size, crc, c.SourceCrc32,
-                                ~TablesMagic ^ Up.Size ^ crc ^ c.SourceCrc32};
-        if (!Nor::Write(TablesAddr(), reinterpret_cast<const uint8_t *>(&h), sizeof(h))) {
-            return Status::FlashError;
-        }
-        ESP_LOGI(Tag, "retail tables stored (%lu bytes, source %08lX)", (unsigned long)Up.Size,
-                 (unsigned long)c.SourceCrc32);
-        return Status::Ok;
-    }
     const bool trial = c.Flags & CommitTrial;
     if (trial && Up.Kind != Role::Loader && Up.Kind != Role::System) {
         return Status::BadCommand;
@@ -1104,9 +1205,9 @@ Status UploadCommit(const uint8_t *in, size_t len, uint8_t *out, size_t &out_len
         return Status::NoSpace;
     }
     const bool current = Up.Kind != Role::User && !trial;
-    if (current && Up.Kind == Role::Diag) {
-        // One slot: the new one takes over from the old
-        const int old = FindFlag(Role::Diag, RomCurrent);
+    if (current && (Up.Kind == Role::Diag || Up.Kind == Role::Retail)) {
+        // No spare: the new one takes over from the old
+        const int old = FindFlag(Up.Kind, RomCurrent);
         if (old != NoEntry) {
             Cat.Entry[old].Bank = NoBank;
         }
@@ -1198,9 +1299,7 @@ void Start()
                     Watcher);
     Guard g;
     Ensure();
-    if (Tr.Now != Phase::None) {
-        xTaskNotifyGive(Watcher);
-    }
+    xTaskNotifyGive(Watcher);
 }
 
 Status Rom(uint8_t action, const uint8_t *in, size_t len, uint8_t *out, size_t &out_len)
@@ -1249,6 +1348,12 @@ Status Rom(uint8_t action, const uint8_t *in, size_t len, uint8_t *out, size_t &
         if (!Save()) {
             e = old;
             return Status::FlashError;
+        }
+        // With the console off, its arm goes too, so its slots are free at once
+        Banks b;
+        if (Bw.On && Bw.Bank == old.Bank && ReadBanks(b) && !(b.Status & StatusLreset)) {
+            ESP_LOGI(Tag, "slot %u deleted: lets go", BankSlot(Bw.Bank));
+            BackToLoader();
         }
         Apply();
         return Status::Ok;
@@ -1367,14 +1472,6 @@ Status Download(uint8_t action, const uint8_t *in, size_t len, uint8_t *out, siz
             }
             info.Size = Down.Size;
         }
-        else if (b.Type == DownloadType::RetailTables) {
-            TablesHeader h;
-            if (!ReadTables(h)) {
-                return Status::NotFound;
-            }
-            Down = {true, TablesData(), h.Size};
-            info = {h.Size, h.Crc32};
-        }
         else {
             return Status::BadCommand;
         }
@@ -1418,6 +1515,9 @@ Status Boot(const BootRequest &req)
     }
     if (!EntryOk(req.Entry)) {
         return Status::NotFound;
+    }
+    if (Cat.Entry[req.Entry].Kind == Role::Retail) {
+        return Status::BadCommand;
     }
     if (!Arm(Cat.Entry[req.Entry].Bank)) {
         return Status::FlashError;
@@ -1472,11 +1572,6 @@ void FillInfo(Info &info)
         free += !(used >> s & 1);
     }
     info.FreeSlots = free;
-    TablesHeader h;
-    if (ReadTables(h)) {
-        info.RetailTablesSize = h.Size;
-        info.RetailTablesSourceCrc32 = h.SourceCrc32;
-    }
     Banks b;
     if (ReadBanks(b)) {
         info.ActiveEntry = uint8_t(FindBank(b.Active));

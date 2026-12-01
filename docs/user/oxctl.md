@@ -80,7 +80,7 @@ See [ROMs](roms.md) for the library itself: the roles, slots and what boots when
 | Option | |
 |---|---|
 | `--name NAME` | The entry's name. Defaults to the file name without its extension. |
-| `--type user\|loader\|system\|diag` | Its role. `user` by default. |
+| `--type user\|loader\|system\|diag\|retail` | Its role. `user` by default. `retail` is your 5838 BIOS, which the System BIOS is built from. |
 | `--user` | Also make it the power-button ROM. |
 | `--boot` | Also boot it once, from the next power-on or reset. |
 | `--trial` | For a Loader or System update: it boots once on trial and only replaces the old one after it confirms. See [Boot flow](../dev/boot-flow.md#trial-updates). |
@@ -133,8 +133,6 @@ These work with the console running.
 |---|---|
 | `update fpga FILE` | Writes a new FPGA bitstream and reloads the FPGA, which takes a few seconds. |
 | `update esp32 FILE` | Writes new ESP32 firmware. The ESP32 restarts once it's written. |
-| `tables upload FILE [--source CRC]` | Uploads the retail tables the System BIOS is built from. `CRC` is the CRC32 of the retail BIOS they came from, recorded with them. |
-| `tables download OUT` | Saves the stored retail tables to a file. |
 
 ## Controller and Bluetooth
 

@@ -58,22 +58,22 @@ enum {
     OXPROG_ROLE_USER = 0,
     OXPROG_ROLE_LOADER,
     OXPROG_ROLE_SYSTEM,
-    OXPROG_ROLE_DIAG
+    OXPROG_ROLE_DIAG,
+    OXPROG_ROLE_RETAIL      /* a retail 5838 BIOS, never served */
 };
 
 enum {
-    OXPROG_UPLOAD_RETAIL_TABLES = 0,
-    OXPROG_UPLOAD_USER_ROM,
+    OXPROG_UPLOAD_USER_ROM = 0,
     OXPROG_UPLOAD_LOADER_ROM,
     OXPROG_UPLOAD_SYSTEM_ROM,
     OXPROG_UPLOAD_DIAG_ROM,
+    OXPROG_UPLOAD_RETAIL_ROM,
     OXPROG_UPLOAD_ESP32_FIRMWARE,   /* the device restarts after the commit */
     OXPROG_UPLOAD_FPGA_BITSTREAM    /* the FPGA reloads during the commit */
 };
 
 enum {
-    OXPROG_DOWNLOAD_RETAIL_TABLES = 0,
-    OXPROG_DOWNLOAD_ROM,
+    OXPROG_DOWNLOAD_ROM = 0,
     OXPROG_DOWNLOAD_ACTIVE_ROM
 };
 
@@ -113,8 +113,6 @@ typedef struct {
     uint8_t  slot_count;
     uint8_t  free_slots;
     uint32_t flash_size;
-    uint32_t retail_tables_size;    /* 0 if none stored */
-    uint32_t retail_tables_source_crc32;
 } oxprog_info_t;
 
 typedef struct {

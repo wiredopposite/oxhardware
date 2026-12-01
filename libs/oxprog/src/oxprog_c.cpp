@@ -12,16 +12,16 @@ using namespace OxProg;
 
 // The C structs are the protocol's, byte for byte
 static_assert(sizeof(oxprog_info_t) == sizeof(Info));
-static_assert(offsetof(oxprog_info_t, retail_tables_source_crc32) ==
-              offsetof(Info, RetailTablesSourceCrc32));
+static_assert(offsetof(oxprog_info_t, flash_size) == offsetof(Info, FlashSize));
 static_assert(sizeof(oxprog_rom_entry_t) == sizeof(RomEntry));
 static_assert(offsetof(oxprog_rom_entry_t, name) == offsetof(RomEntry, Name));
 static_assert(OXPROG_NAME_MAX == NameMax);
 static_assert(OXPROG_NO_ENTRY == NoEntry);
 static_assert(OXPROG_FRAGMENTED == uint8_t(Status::Fragmented));
 static_assert(OXPROG_TIMEOUT == uint8_t(Status::Timeout));
-static_assert(OXPROG_UPLOAD_FPGA_BITSTREAM == uint8_t(UploadType::FpgaBitstream));
+static_assert(OXPROG_UPLOAD_RETAIL_ROM == uint8_t(UploadType::RetailRom));
 static_assert(OXPROG_UPLOAD_FPGA_BITSTREAM + 1 == uint8_t(UploadType::Count));
+static_assert(OXPROG_ROLE_RETAIL + 1 == uint8_t(Role::Count));
 static_assert(OXPROG_DOWNLOAD_ACTIVE_ROM + 1 == uint8_t(DownloadType::Count));
 static_assert(OXPROG_COMMIT_BOOT == CommitBoot && OXPROG_ROM_USER == RomUser);
 static_assert(OXPROG_BOOT_RESET == BootReset && OXPROG_FPGA_CONFIRMED == FpgaConfirmed);

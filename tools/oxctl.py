@@ -346,8 +346,8 @@ CTL_GET_INFO, CTL_REBOOT, CTL_SMBUS_READ, CTL_SMBUS_WRITE, CTL_BOOT, CTL_CONFIRM
 ROM_LIST, ROM_GET, ROM_DELETE, ROM_RENAME, ROM_SET_USER, ROM_COMPACT = 0, 1, 2, 3, 4, 5
 UP_BEGIN, UP_WRITE, UP_COMMIT, UP_ABORT = 0, 1, 2, 3
 DOWN_BEGIN, DOWN_READ, DOWN_END = 0, 1, 2
-ROLES = ["user", "loader", "system", "diag"]
-UPLOAD_TYPES = {"user": 1, "loader": 2, "system": 3, "diag": 4}
+ROLES = ["user", "loader", "system", "diag", "retail"]
+UPLOAD_TYPES = {"user": 0, "loader": 1, "system": 2, "diag": 3, "retail": 4}
 ROM_ENTRY = struct.Struct("<BBBBIIIHH33s")
 ROM_FLAGS = [(0x01, "current"), (0x02, "trial"), (0x04, "failed-boot"), (0x08, "user")]
 
@@ -434,8 +434,8 @@ def cmd_nor(link, a):
 
 def cmd_prog(link, a):
     if a.what == "info":
-        f = struct.unpack_from("<H3B3BBBB6BBBBIII", prog(link, MODE_CONTROL, CTL_GET_INFO)
-                               .ljust(32, bytes(1)))
+        f = struct.unpack_from("<H3B3BBBB6BBBBI", prog(link, MODE_CONTROL, CTL_GET_INFO)
+                               .ljust(24, bytes(1)))
         entry = lambda v: "-" if v == 0xFF else str(v)
         print(f"protocol     {f[0]}")
         print(f"firmware     {f[1]}.{f[2]}.{f[3]}")
@@ -444,7 +444,7 @@ def cmd_prog(link, a):
         print("entries      active {} armed {} user {} loader {} system {} diag {}"
               .format(*map(entry, f[10:16])))
         print(f"catalogue    {f[16]} entries, {f[17]} slots, {f[18]} free")
-        print(f"flash        {f[19]} bytes, retail tables {f[20]} bytes (source CRC {f[21]:08X})")
+        print(f"flash        {f[19]} bytes")
     elif a.what == "smbus-read":
         r = prog(link, MODE_CONTROL, CTL_SMBUS_READ, bytes([a.args[0], a.args[1], 0, 0]))
         print(f"0x{r[2]:02X}")
@@ -458,39 +458,6 @@ def cmd_prog(link, a):
         print("trial boot confirmed")
 
 CHIP_UPLOAD_TYPES = {"esp32": 5, "fpga": 6}
-
-def download(link, begin):
-    size, crc = struct.unpack("<II", prog(link, MODE_DOWNLOAD, DOWN_BEGIN, begin))
-    out = bytearray()
-    while len(out) < size:
-        n = min(4096, size - len(out))
-        out += prog(link, MODE_DOWNLOAD, DOWN_READ, struct.pack("<II", len(out), n))
-    prog(link, MODE_DOWNLOAD, DOWN_END)
-    if zlib.crc32(out) != crc:
-        raise LinkError(f"download CRC {zlib.crc32(out):08X}, expected {crc:08X}")
-    return bytes(out), crc
-
-def cmd_tables(link, a):
-    if a.what == "upload":
-        data = open(a.file, "rb").read()
-        prog(link, MODE_UPLOAD, UP_BEGIN, struct.pack("<BBHI33s", 0, 0, 0, len(data), b""))
-        try:
-            for off in range(0, len(data), 4092):
-                prog(link, MODE_UPLOAD, UP_WRITE, struct.pack("<I", off) + data[off:off + 4092])
-            prog(link, MODE_UPLOAD, UP_COMMIT,
-                 struct.pack("<IIHBB", zlib.crc32(data), int(a.source, 0), 0, 0, 0), timeout=30)
-        except LinkError:
-            try:
-                prog(link, MODE_UPLOAD, UP_ABORT)
-            except LinkError:
-                pass
-            raise
-        print(f"retail tables stored: {len(data)} bytes (CRC {zlib.crc32(data):08X}, "
-              f"source {int(a.source, 0):08X})")
-    else:
-        data, crc = download(link, bytes([0, 0]))
-        open(a.file, "wb").write(data)
-        print(f"retail tables: {len(data)} bytes to {a.file} (CRC {crc:08X})")
 
 def cmd_update(link, a):
     data = open(a.file, "rb").read()
@@ -617,11 +584,16 @@ def cmd_rom(link, a):
             print("catalogue empty")
         for (eid, role, bank, flags, size, crc, src, ver, _, name) in rows:
             fl = ",".join(n for b, n in ROM_FLAGS if flags & b)
-            print(f"{eid:3}  {ROLES[role] if role < 4 else role:6}  slot {bank & 0x3F:2}  "
+            print(f"{eid:3}  {ROLES[role] if role < len(ROLES) else role:6}  slot {bank & 0x3F:2}  "
                   f"{size // 1024:5} K  CRC {crc:08X}  {rom_name(name):32} {fl}")
     elif a.what == "upload":
         need(1, "FILE [--name N] [--type T] [--user] [--boot]")
         data = open(args[0], "rb").read()
+        if a.type == "retail" and len(data) > 256 * 1024:
+            # Its slot is 256KB: a larger dump has to be the same 256KB repeated
+            if data != data[:256 * 1024] * (len(data) // (256 * 1024)):
+                sys.exit("a retail BIOS is 256KB: this one doesn't repeat every 256KB")
+            data = data[:256 * 1024]
         name = a.name or os.path.splitext(os.path.basename(args[0]))[0]
         flags = (0x01 if a.trial else 0) | (0x02 if a.user else 0) | (0x04 if a.boot else 0)
         t0 = time.time()
@@ -635,7 +607,7 @@ def cmd_rom(link, a):
             print("console reset")
     elif a.what == "download":
         need(2, "ID|active OUT")
-        begin = bytes([2, 0]) if args[0] == "active" else bytes([1, int(args[0], 0)])
+        begin = bytes([1, 0]) if args[0] == "active" else bytes([0, int(args[0], 0)])
         size, crc = struct.unpack("<II", prog(link, MODE_DOWNLOAD, DOWN_BEGIN, begin))
         out = bytearray()
         while len(out) < size:
@@ -722,10 +694,6 @@ def main():
     s = sub.add_parser("prog")
     s.add_argument("what", choices=["info", "smbus-read", "smbus-write", "confirm"])
     s.add_argument("args", nargs="*", type=lambda x: int(x, 0))
-    s = sub.add_parser("tables")
-    s.add_argument("what", choices=["upload", "download"])
-    s.add_argument("file")
-    s.add_argument("--source", default="0", help="upload: CRC of the retail BIOS they came from")
     s = sub.add_parser("update")
     s.add_argument("what", choices=["fpga", "esp32"])
     s.add_argument("file")
@@ -809,8 +777,6 @@ def main():
             cmd_rom(link, a)
         elif a.group == "update":
             cmd_update(link, a)
-        elif a.group == "tables":
-            cmd_tables(link, a)
         elif a.group == "prog":
             if a.what.startswith("smbus") and len(a.args) < 2:
                 sys.exit(f"prog {a.what}: ADDR REG required")

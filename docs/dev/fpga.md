@@ -84,7 +84,7 @@ The devkit kernel probes for this at boot and turns on serial debug output and i
 
 `bank_ctrl` keeps the active, default and pending banks, arms one-shot boots and keeps the boot flags. At each `LRESET#` assertion an armed bank becomes the active one for one boot, otherwise the default does. `bootctl_port` is the console's side of it: eight I/O ports at `0x00E0`. Both are described in [Boot flow](boot-flow.md).
 
-The banks start from build parameters: serving on, `LFRAME#` abort on, the default bank slot 0. The ESP32 sets the rest once it's up.
+The banks start from build parameters: serving on, `LFRAME#` abort on, and slot 0 served, which is always the Loader. The ESP32 sets the rest once it's up.
 
 ## Mailbox
 

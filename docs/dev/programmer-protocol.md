@@ -56,11 +56,11 @@ CRC-32 is IEEE (zlib). The device answers every command with exactly one reply c
 | | 4 SetUser | `RomRef` | The power-button ROM, `0xFF` for none |
 | | 5 Compact | `RomCompact` → `RomCompactStep` | Moves one entry towards a free run of `ImageSize`; repeat until `Moved` is `0xFF` |
 
-Upload types: retail tables, user ROM, Loader, System, Diag, ESP32 firmware, FPGA bitstream. The last two update the device itself with the console running ([ESP32](esp32.md#updates)): the bitstream's Commit writes and reloads the FPGA (a few seconds), the firmware's Commit replies and then restarts the ESP32; neither replies with an entry. Download types: retail tables, a catalogue entry, the ROM being served.
+Upload types: user ROM, Loader, System, Diag, retail ROM, ESP32 firmware, FPGA bitstream. A retail ROM is the user's 5838 BIOS, a catalogue entry with the Retail role that replaces the last one and is never booted. The last two update the device itself with the console running ([ESP32](esp32.md#updates)): the bitstream's Commit writes the FPGA's flash (a few seconds), replies, then reloads the FPGA and restarts the ESP32; the firmware's Commit replies and then restarts the ESP32; neither replies with an entry. Download types: a catalogue entry, the ROM being served.
 
 Commit flags: `Trial` (Loader, System: boot once on trial, current only after confirming); `User` (make a user ROM the power-button ROM); `Boot` (boot it from the console's next reset). An upload from the console of a Loader or System is always on trial.
 
-The console can't erase or program the slot it is running from, or a current Loader, System or Diag (`Protected`). Uploads go to a free slot of the right size or the role's spare slot: `Fragmented` if `Compact` can free one, `NoSpace` if not.
+The console can't erase or program the slot it is running from, or a current Loader, System or Diag (`Protected`). A role's upload goes to its own slot ([Boot flow](boot-flow.md#rom-roles)), `ProgrammerBusy` while that slot is in use. A user ROM goes to a free run of user slots of the right size: `Fragmented` if `Compact` can free one, `NoSpace` if not.
 
 ## Status
 

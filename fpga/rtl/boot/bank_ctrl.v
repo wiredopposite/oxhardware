@@ -2,14 +2,13 @@
 // IRQs. See docs/dev/boot-flow.md and the register map in docs/dev/link.md.
 //
 // On LRESET# falling, an armed boot makes the pending bank active and sets ARMED_BOOT and
-// TRIAL; otherwise the default bank is served. While LRESET# is held low an arm applies
+// TRIAL; otherwise bank 0, the Loader, is served. While LRESET# is held low an arm applies
 // at once, which covers power-on. TRIAL_CONFIRMED survives the reset until the ESP32
 // clears it.
 `default_nettype none
 
 module bank_ctrl #(
     parameter [7:0]  LPC_CTRL_INIT     = 8'h15,      // SERVE_EN, LFRAME_ABORT, IO_EN
-    parameter [7:0]  DEFAULT_BANK_INIT = 8'h00,
     parameter [7:0]  ROM_BASE_64K      = 8'h04,
     parameter [15:0] BOOTCTL_BASE_INIT = 16'h00E0
 ) (
@@ -21,7 +20,6 @@ module bank_ctrl #(
     output reg         hit = 1'b0,
     input  wire        lreset_n,
     input  wire        served_pulse,
-    input  wire [23:0] served_addr,
     // Boot control port writes from the LCLK domain, held until the next one
     input  wire        cp_tog,
     input  wire [2:0]  cp_off,
@@ -35,18 +33,17 @@ module bank_ctrl #(
     output wire        armed,
     output wire        irq
 );
-    localparam [7:0] NO_BANK = 8'hFF;
+    localparam [7:0]  NO_BANK  = 8'hFF;
+    localparam [15:0] IRQ_USED = 16'h092B;
 
-    reg [7:0]  active   = DEFAULT_BANK_INIT;
-    reg [7:0]  pending  = DEFAULT_BANK_INIT;
-    reg [7:0]  dflt     = DEFAULT_BANK_INIT;
+    reg [7:0]  active   = 8'h00;
+    reg [7:0]  pending  = 8'h00;
     reg [7:0]  user_b   = NO_BANK, system_b = NO_BANK, diag_b = NO_BANK;
     reg        arm = 1'b0, trial_pend = 1'b0;
     reg        armed_boot = 1'b0, trial = 1'b0, last_failed = 1'b0, confirmed = 1'b0;
     reg        trial_ok = 1'b0;
     reg [15:0] irq_status = 16'd0, irq_enable = 16'd0;
     reg [7:0]  base_lo = BOOTCTL_BASE_INIT[7:0];
-    reg [23:0] last_addr = 24'd0;
 
     wire [7:0] flags = {1'b0, trial_ok, trial_pend, confirmed, last_failed, trial, armed_boot,
                         arm};
@@ -70,7 +67,6 @@ module bank_ctrl #(
     always @(posedge clk) begin
         lreset_q <= lreset_n;
         cp_s     <= {cp_s[1:0], cp_tog};
-        if (served_pulse) last_addr <= served_addr;
 
         bank_base <= ROM_BASE_64K + {active[5:0], 2'b00};
         bank_size <= active[7:6];
@@ -80,15 +76,14 @@ module bank_ctrl #(
         if (wr) case (addr)
             16'h0010: irq_status[7:0]  <= irq_status[7:0]  & ~wdata;
             16'h0011: irq_status[15:8] <= irq_status[15:8] & ~wdata;
-            16'h0012: irq_enable[7:0]  <= wdata;
-            16'h0013: irq_enable[15:8] <= wdata;
+            16'h0012: irq_enable[7:0]  <= wdata & IRQ_USED[7:0];
+            16'h0013: irq_enable[15:8] <= wdata & IRQ_USED[15:8];
             16'h0020: begin
                 lpc_ctrl <= {wdata[7:4], 1'b0, wdata[2:0]};
                 arm      <= wdata[3];
             end
             16'h0022: if (valid_bank(wdata)) active  <= wdata;
             16'h0023: if (valid_bank(wdata)) pending <= wdata;
-            16'h0027: if (valid_bank(wdata)) dflt    <= wdata;
             16'h0038: base_lo <= wdata;
             16'h0039: bootctl_base <= {wdata, base_lo};
             16'h003A: begin
@@ -129,7 +124,7 @@ module bank_ctrl #(
                 armed_boot <= 1'b1;
                 trial      <= trial_pend;
             end else begin
-                active     <= dflt;
+                active     <= 8'h00;
                 armed_boot <= 1'b0;
                 trial      <= 1'b0;
             end
@@ -149,10 +144,6 @@ module bank_ctrl #(
             16'h0020: rdata <= {lpc_ctrl[7:4], arm, lpc_ctrl[2:0]};
             16'h0022: rdata <= active;
             16'h0023: rdata <= pending;
-            16'h0027: rdata <= dflt;
-            16'h0028: rdata <= last_addr[7:0];
-            16'h0029: rdata <= last_addr[15:8];
-            16'h002A: rdata <= last_addr[23:16];
             16'h0038: rdata <= bootctl_base[7:0];
             16'h0039: rdata <= bootctl_base[15:8];
             16'h003A: rdata <= flags;

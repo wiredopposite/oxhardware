@@ -1,6 +1,5 @@
 #include "cfg_bus.hpp"
 
-#include <cstdlib>
 #include <cstring>
 
 #include "board_pins.hpp"
@@ -18,21 +17,14 @@ const char *Tag = "cfg_bus";
 
 constexpr spi_host_device_t Host = SPI2_HOST;
 constexpr int ClockHz = 10 * 1000 * 1000;
-constexpr size_t MaxXfer = 4096 + 8;
 
-constexpr uint8_t CmdWriteEnable = 0x06;
-constexpr uint8_t CmdReadStatus = 0x05;
-constexpr uint8_t CmdRead = 0x03;
-constexpr uint8_t CmdPageProgram = 0x02;
-constexpr uint8_t CmdErase4k = 0x20;
-constexpr uint8_t CmdErase64k = 0xD8;
 constexpr uint8_t CmdJedecId = 0x9F;
 constexpr uint8_t CmdWake = 0xAB;
-constexpr uint8_t StatusBusy = 0x01;
 
 spi_device_handle_t Dev;
-bool IsHeld = false, IsTaken = false;
+bool IsHeld = false;
 ResetHandler BeforeReset, AfterReset;
+volatile uint32_t ConfigCount;
 
 // Around every CRESET_B low: the FPGA's pins float (with weak pull-ups) until it is
 // configured again, so whatever it drives towards the console must let go cleanly first
@@ -41,6 +33,7 @@ void ResetStart()
     if (const ResetHandler h = BeforeReset) {
         h();
     }
+    ConfigCount = ConfigCount + 1;
     gpio_set_level(Pins::FpgaCreset, 0);
 }
 
@@ -93,49 +86,6 @@ bool Simple(uint8_t cmd)
 {
     TxBuf[0] = cmd;
     return Xfer(1);
-}
-
-bool Status(uint8_t *s)
-{
-    TxBuf[0] = CmdReadStatus;
-    TxBuf[1] = 0;
-    if (!Xfer(2)) {
-        return false;
-    }
-    *s = RxBuf[1];
-    return true;
-}
-
-bool WaitReady(uint32_t timeout_ms, bool sleep)
-{
-    const int64_t end = esp_timer_get_time() + int64_t(timeout_ms) * 1000;
-    uint8_t s;
-    do {
-        if (!Status(&s)) {
-            return false;
-        }
-        if (!(s & StatusBusy)) {
-            return true;
-        }
-        if (sleep) {
-            vTaskDelay(1);
-        }
-    } while (esp_timer_get_time() < end);
-    ESP_LOGE(Tag, "flash busy timeout");
-    return false;
-}
-
-void SetAddr(uint8_t cmd, uint32_t addr)
-{
-    TxBuf[0] = cmd;
-    TxBuf[1] = uint8_t(addr >> 16);
-    TxBuf[2] = uint8_t(addr >> 8);
-    TxBuf[3] = uint8_t(addr);
-}
-
-bool Owned()
-{
-    return IsHeld || IsTaken;
 }
 
 bool BusOpen()
@@ -199,6 +149,11 @@ void OnReset(ResetHandler before, ResetHandler after)
     AfterReset = after;
 }
 
+uint32_t Configs()
+{
+    return ConfigCount;
+}
+
 bool Held()
 {
     return IsHeld;
@@ -208,9 +163,6 @@ bool Hold()
 {
     if (IsHeld) {
         return true;
-    }
-    if (IsTaken) {
-        return false;
     }
     ResetStart();
     esp_rom_delay_us(1000);
@@ -224,9 +176,6 @@ bool Hold()
 
 int64_t Release(uint32_t timeout_ms)
 {
-    if (IsTaken) {
-        return -1;
-    }
     if (IsHeld) {
         BusClose();
         IsHeld = false;
@@ -243,28 +192,9 @@ int64_t Release(uint32_t timeout_ms)
     return -1;
 }
 
-bool Take()
-{
-    if (IsHeld || IsTaken) {
-        return false;
-    }
-    IsTaken = BusOpen();
-    return IsTaken;
-}
-
-void Give()
-{
-    if (!IsTaken) {
-        return;
-    }
-    WaitReady(3000, true);                     // never hand back a busy flash
-    BusClose();
-    IsTaken = false;
-}
-
 uint8_t Probe(uint8_t id[3])
 {
-    if (IsHeld || IsTaken) {
+    if (IsHeld) {
         return 0xFF;
     }
     ResetStart();
@@ -305,116 +235,17 @@ uint8_t Probe(uint8_t id[3])
     return idle;
 }
 
-bool ReadId(uint8_t id[3])
+bool Transfer(const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len)
 {
-    if (!Owned()) {
+    if (!IsHeld || tx_len + rx_len > MaxXfer) {
         return false;
     }
-    memset(TxBuf, 0, 4);
-    TxBuf[0] = CmdJedecId;
-    if (!Xfer(4)) {
+    memcpy(TxBuf, tx, tx_len);
+    memset(TxBuf + tx_len, 0, rx_len);
+    if (!Xfer(tx_len + rx_len)) {
         return false;
     }
-    memcpy(id, RxBuf + 1, 3);
-    return true;
-}
-
-bool Read(uint32_t addr, uint8_t *buf, size_t len)
-{
-    if (!Owned()) {
-        return false;
-    }
-    while (len) {
-        const size_t n = len < 4096 ? len : 4096;
-        memset(TxBuf, 0, 4 + n);
-        SetAddr(CmdRead, addr);
-        if (!Xfer(4 + n)) {
-            return false;
-        }
-        memcpy(buf, RxBuf + 4, n);
-        buf += n;
-        addr += n;
-        len -= n;
-    }
-    return true;
-}
-
-bool Erase(uint32_t addr, uint32_t len)
-{
-    if (!Owned() || (addr & 0xFFF) || (len & 0xFFF)) {
-        return false;
-    }
-    while (len) {
-        const bool big = !(addr & 0xFFFF) && len >= 0x10000;
-        if (!Simple(CmdWriteEnable)) {
-            return false;
-        }
-        SetAddr(big ? CmdErase64k : CmdErase4k, addr);
-        if (!Xfer(4) || !WaitReady(big ? 3000 : 1000, true)) {
-            return false;
-        }
-        const uint32_t step = big ? 0x10000 : 0x1000;
-        addr += step;
-        len -= step;
-    }
-    return true;
-}
-
-bool Write(uint32_t addr, const uint8_t *data, size_t len)
-{
-    if (!Owned()) {
-        return false;
-    }
-    while (len) {
-        size_t n = 256 - (addr & 0xFF);
-        if (n > len) {
-            n = len;
-        }
-        if (!Simple(CmdWriteEnable)) {
-            return false;
-        }
-        SetAddr(CmdPageProgram, addr);
-        memcpy(TxBuf + 4, data, n);
-        if (!Xfer(4 + n) || !WaitReady(10, false)) {
-            return false;
-        }
-        addr += n;
-        data += n;
-        len -= n;
-    }
-    return true;
-}
-
-bool Crc32(uint32_t addr, uint32_t len, uint32_t *crc)
-{
-    static uint32_t table[256];
-    if (!table[1]) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++) {
-                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            }
-            table[i] = c;
-        }
-    }
-    constexpr uint32_t BufSize = 4096;
-    static uint8_t *buf = static_cast<uint8_t *>(malloc(BufSize));     // heap, not static DRAM
-    if (buf == nullptr) {
-        return false;
-    }
-    uint32_t c = 0xFFFFFFFFu;
-    while (len) {
-        const uint32_t n = len < BufSize ? len : BufSize;
-        if (!Read(addr, buf, n)) {
-            return false;
-        }
-        for (uint32_t i = 0; i < n; i++) {
-            c = table[(c ^ buf[i]) & 0xFF] ^ (c >> 8);
-        }
-        addr += n;
-        len -= n;
-    }
-    *crc = ~c;
+    memcpy(rx, RxBuf + tx_len, rx_len);
     return true;
 }
 

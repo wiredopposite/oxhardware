@@ -7,8 +7,9 @@ namespace FpgaLink {
 enum class Space : uint8_t {
     Regs = 0,
     UsbSlots = 1,
-    NorRead = 2,
+    FlashBuf = 2,
     Fifos = 3,
+    Smbus = 4,
 };
 
 inline constexpr size_t MaxXfer = 4096;

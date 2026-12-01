@@ -8,14 +8,14 @@ Everything between the ESP32 and the FPGA: the signals, the config bus, the SPI 
 
 The FPGA's configuration pins, shared by the FPGA, the flash and the ESP32.
 
-| Net | FPGA pin | Flash pin | ESP32 | Normally | While the ESP32 has the bus |
+| Net | FPGA pin | Flash pin | ESP32 | Normally | With the FPGA in reset |
 |---|---|---|---|---|---|
 | `CFG_SCK` | `SPI_SCK` | CLK | SCK | FPGA drives | ESP32 drives |
 | `CFG_SS_N` | `SPI_SS_B` | CS# | GPIO | FPGA drives | ESP32 drives |
 | `CFG_SO` (FPGA to flash) | `SPI_SO` | DI | MOSI | FPGA drives | ESP32 drives |
 | `CFG_SI` (flash to FPGA) | `SPI_SI` | DO | MISO | Flash drives | Flash drives |
 
-The ESP32 leaves its config-bus pins floating unless it's holding `CRESET_B` low or the FPGA has lent it the flash.
+The ESP32 leaves its config-bus pins floating unless it's holding `CRESET_B` low.
 
 ### Link and control
 
@@ -29,8 +29,8 @@ The ESP32 leaves its config-bus pins floating unless it's holding `CRESET_B` low
 ## Who has the flash
 
 - **Normally:** at power-up the FPGA loads its bitstream from flash offset 0 and starts serving. The ESP32 boots alongside and connects over the link.
-- **The FPGA lends it:** the ESP32 asks over the link, and reads, erases and programs the flash while the FPGA answers BIOS reads with 0xFF. See [Flash](#flash).
-- **The FPGA in reset:** the ESP32 holds `CRESET_N` low and drives the config bus as a plain SPI master (JEDEC ID `0x9F`, sector erase `0x20`, block erase `0xD8`, page program `0x02`, read `0x03`, status `0x05`). It then floats its pins and releases `CRESET_N`, and the FPGA reboots from the flash. The bitstream area is only written this way, or while lent with the FPGA reloaded afterwards.
+- **Through the FPGA:** the ESP32 asks over the link, and the FPGA runs its SPI transfers on the flash while answering BIOS reads with 0xFF. See [Flash](#flash).
+- **The FPGA in reset:** the ESP32 holds `CRESET_N` low and drives the config bus as a plain SPI master (JEDEC ID `0x9F`, sector erase `0x20`, block erase `0xD8`, page program `0x02`, read `0x03`, status `0x05`). It then floats its pins and releases `CRESET_N`, and the FPGA reboots from the flash. The bitstream area is only written this way, or through the FPGA with the FPGA reloaded afterwards.
 
 ## SPI link
 
@@ -54,7 +54,7 @@ SPI mode 0, MSB first, framed by `LINK_CS_N`, at 20MHz at most. The ESP32 routes
 | 5 | Out of reset |
 | 4 | A USB interrupt is pending |
 | 2 | Mailbox data from the console is waiting |
-| 0 | The flash is lent to the ESP32 |
+| 0 | The flash is the ESP32's (`GRANT`) |
 
 Transactions can be any length. The firmware keeps them to 4KB.
 
@@ -62,7 +62,9 @@ Transactions can be any length. The firmware keeps them to 4KB.
 |---|---|
 | 0 | [Registers](#registers) |
 | 1 | [USB](#usb) buffers and tables |
+| 2 | The [flash](#flash) transfer buffer, 1KB |
 | 3 | FIFO ports, without address increment: port 1 is the mailbox |
+| 4 | The [SMBus](#smbus) capture |
 
 ## Registers
 
@@ -75,8 +77,7 @@ Space 0. 8-bit registers, multi-byte ones little-endian and committed when the h
 | `0x00`-`0x03` | `ID` | RO | `'O','X','F','G'` |
 | `0x04`-`0x06` | `VERSION` | RO | Major, minor, patch |
 | `0x07` | `BOARD_ID` | RO | 1 for the UPduino |
-| `0x08`-`0x09` | `FEATURES` | RO | Bit 0 BIOS serving, 1 COM, 2 Super I/O, 3 mailbox, 4 USB, 6 `LFRAME#` abort, 9 flash lending |
-| `0x0C`-`0x0F` | `SCRATCH` | RW | For testing the link |
+| `0x08`-`0x09` | `FEATURES` | RO | Bit 0 BIOS serving, 1 COM, 2 Super I/O, 3 mailbox, 4 USB, 6 `LFRAME#` abort, 10 flash transfers, 11 SMBus |
 | `0x10`-`0x11` | `IRQ_STATUS` | W1C | Bit 0 `LRESET#` asserted, 1 `LRESET#` released, 3 USB, 5 mailbox, 8 console power (LCLK started or stopped), 11 boot control (the console armed a bank or confirmed) |
 | `0x12`-`0x13` | `IRQ_ENABLE` | RW | The same bits |
 
@@ -90,8 +91,6 @@ Space 0. 8-bit registers, multi-byte ones little-endian and committed when the h
 | `0x23` | `PENDING_BANK` | RW | The same format. Served for one boot after an arm |
 | `0x24` | `LPC_RESET_COUNT` | RO | Wraps |
 | `0x27` | `DEFAULT_BANK` | RW | Served after a reset with nothing armed: the Loader |
-| `0x28`-`0x2A` | `LAST_MEM_ADDR` | RO | Flash address of the last read served |
-| `0x2C`-`0x2F` | `MEM_READ_COUNT` | RO | Reads served since reset |
 | `0x38`-`0x39` | `BOOTCTL_BASE` | RW | The boot control port's I/O base, `0x00E0` by default |
 | `0x3A` | `BOOT_FLAGS` | RW | See [Boot flow](boot-flow.md#boot-control-port). Writing bit 2 sets `TRIAL_PENDING`, bit 3 sets `LAST_FAILED`, bit 6 clears `TRIAL_CONFIRMED`. Other bits are ignored |
 | `0x3B` | `USER_BANK` | RW | The power-button ROM |
@@ -102,14 +101,19 @@ Space 0. 8-bit registers, multi-byte ones little-endian and committed when the h
 
 | Address | Name | Access | Description |
 |---|---|---|---|
-| `0xC0` | `FLASH_CTRL` | RW | Bit 0 `REQ` (the ESP32 wants the flash), bit 1 `GRANT` (read-only: the FPGA's flash pins are floating) |
-| `0xC1` | `FLASH_MISS` | RW | BIOS reads answered 0xFF while the flash was away. Saturates at 255, a write clears it |
+| `0xC0` | `FLASH_CTRL` | RW | Bit 0 `REQ` (the ESP32 wants the flash), bit 1 `GRANT` (read-only: transfers can run) |
+| `0xC1` | `FLASH_MISS` | RW | BIOS reads answered 0xFF while the flash was the ESP32's. Saturates at 255, a write clears it |
+| `0xC6`-`0xC7` | `FCMD_LEN` | WO | Bytes in the next transfer, minus 1 (0 to 1023) |
+| `0xC8` | `FCMD_CTRL` | RW | Write bit 0 to start a transfer. Bit 0 reads 1 while it runs |
 
-Borrowing the flash:
+Using the flash:
 
-1. Write `REQ = 1`. Once the console has gone 1ms without a BIOS read, or while `LRESET#` is asserted, the FPGA stops its flash reader, floats its flash pins and sets `GRANT`.
-2. Poll `GRANT` (a boot reads the flash for about half a second), then drive the config bus.
-3. Wait until the flash isn't busy, float the config-bus pins and write `REQ = 0`. The FPGA drives its pins again at once and its reader starts over, waking the flash first. Read `FLASH_MISS`.
+1. Write `REQ = 1`. Once the console has gone 1ms without a BIOS read, or while `LRESET#` is asserted, the FPGA stops its flash reader and sets `GRANT`.
+2. Poll `GRANT` (a boot reads the flash for about half a second).
+3. For each SPI command, put the bytes to send in space 2 from offset 0 (opcode, address, data), write `FCMD_LEN` and `FCMD_CTRL` in one transaction, and poll `FCMD_CTRL` until bit 0 clears. The FPGA clocks the bytes out with CS# low at 12MHz, and each byte received overwrites the one sent. Bytes after a read command's address can be left as they are: the flash ignores them.
+4. Wait until the flash isn't busy, and write `REQ = 0`. The FPGA's reader starts over. Read `FLASH_MISS`.
+
+Writing `REQ = 0` during a transfer ends it.
 
 ### Mailbox
 
@@ -121,6 +125,24 @@ Borrowing the flash:
 | `0x105`-`0x106` | `MBX_TX_FREE` | RO | Room for bytes to the console, 0 to 512 |
 
 The FIFOs are 512 bytes each way, through space 3 port 1. A write queues bytes for the console (dropped when full, so check `MBX_TX_FREE`). A read takes bytes from the console (`0x00` once empty). The link fetches read data ahead of what it sends, but only bytes actually clocked out are taken, so a read of any length loses nothing. The mailbox IRQ is raised when data arrives in an empty FIFO or `RESET_REQ` is set, and STS bit 2 is high while either holds. Clearing `RESET_REQ` also drops anything queued for the console before the reset.
+
+## SMBus
+
+The console's SMBus is on two FPGA pins: a byte-level master for the ESP32, and a capture of the transfers to one address.
+
+| Address | Name | Access | Description |
+|---|---|---|---|
+| `0x300` | `SMB_CTRL` | RW | Write a command in bits 2:0: 1 start (or a repeated start), 2 stop, 3 write `SMB_DATA`, 4 read and ACK, 5 read and NAK, 7 release the lines. Reads bit 0 busy, 1 the last byte written was NAKed, 2 arbitration lost, 3 the bus is taken |
+| `0x303` | `SMB_DATA` | RW | The byte to write, or the byte read |
+| `0x309` | `SMB_CAPTURE` | RW | Bit 7 on, bits 6:0 the address captured |
+| `0x30A`-`0x30B` | `SMB_CAP_COUNT` | RO | Entries captured, 12 bits. Reading the low byte latches the high one |
+
+- Bits take about 12µs (80kHz), and the SCL high time waits for a slave stretching the clock.
+- A first start waits until the bus has been idle for 160µs. A start before a stop is a repeated start.
+- Sending a 1 while the bus has a 0 means the MCPX won: the FPGA releases both lines and sets arbitration lost. The transfer is over; start again once the bus is free.
+- Commands don't time out. Command 7 releases the lines whatever is running.
+
+The capture records every byte of each transfer addressed to `SMB_CAPTURE`, except the master's own, into 512 entries in space 4. Entry *i* is at 2*i*: flags (bit 0 an address byte, bit 1 not acknowledged), then the byte. Entry *n* goes to *n* mod 512.
 
 ## USB
 

@@ -16,12 +16,11 @@ module bootctl_port (
     output reg  [2:0]  wr_off = 3'd0,
     output reg  [7:0]  wr_data = 8'd0
 );
-    reg [63:0] vals_q = 64'd0;
+    // vals come from the system clock and change rarely; rdata samples them once
     always @(posedge clk) begin
-        vals_q <= vals;
         if (io_addr_last) begin
             hit   <= en && (io_addr_nxt[15:3] == base[15:3]);
-            rdata <= vals_q[8*io_addr_nxt[2:0] +: 8];
+            rdata <= vals[8*io_addr_nxt[2:0] +: 8];
         end
         if (io_wr && hit) begin
             wr_off  <= io_addr[2:0];

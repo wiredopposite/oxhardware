@@ -8,6 +8,8 @@ void Init();
 
 bool Cdone();
 bool Held();
+// Counts the times the FPGA has been reset: everything its design kept starts over
+uint32_t Configs();
 
 // Called on the holding task: before CRESET_B goes low (Hold, Probe), after it goes high
 // again (Release, Probe). The FPGA's design is gone in between.
@@ -23,19 +25,10 @@ int64_t Release(uint32_t timeout_ms = 1000);
 // 1 SCK, 2 MOSI, 3 MISO) and reads the JEDEC ID by bit-banging. 0xFF if already held.
 uint8_t Probe(uint8_t id[3]);
 
-// Takes the SPI bus with the FPGA running, once its design has let go of the flash pins
-// (Nor asks it to over the link); Give() floats the bus again after the flash is idle.
-bool Take();
-void Give();
-
-// Flash operations; only valid while held or taken.
-bool ReadId(uint8_t id[3]);
-bool Read(uint32_t addr, uint8_t *buf, size_t len);
-// Erases [addr, addr + len): addr and len multiples of 4 KB; 64 KB blocks where aligned.
-bool Erase(uint32_t addr, uint32_t len);
-// Programs data (any alignment; split into pages). The range must be erased.
-bool Write(uint32_t addr, const uint8_t *data, size_t len);
-bool Crc32(uint32_t addr, uint32_t len, uint32_t *crc);
+// One SPI transfer on the flash while held: tx_len bytes out, then rx_len bytes in, with
+// CS# low throughout. Nor runs the flash commands on it.
+inline constexpr size_t MaxXfer = 4096 + 8;
+bool Transfer(const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len);
 
 void RegisterCommands();
 

@@ -22,6 +22,8 @@ set_io -nowarn fpga_irq_n 4
 set_io -nowarn usb_pu  13
 set_io -nowarn usb_dp  19
 set_io -nowarn usb_dn  18
+set_io -nowarn smb_sda 9
+set_io -nowarn smb_scl 10
 
 # LPC. Pin 35 can't be used while the PLL runs.
 set_io -nowarn lpc_reset_n   32

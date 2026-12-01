@@ -5,7 +5,8 @@ The gateware for the iCE40UP5K, in `fpga/`. Building it is in [Building](buildin
 | Directory | Contents |
 |---|---|
 | `rtl/lpc/` | The LPC target, COM port, Super I/O, boot control port, mailbox, `LRESET#` filter, LCLK detector |
-| `rtl/mem/` | Reading the flash (`spi_stream`) and lending it to the ESP32 (`flash_share`) |
+| `rtl/mem/` | Reading the flash (`spi_stream`), and SPI transfers on it for the ESP32 (`flash_share`, `flash_cmd`) |
+| `rtl/smbus/` | The SMBus master and capture |
 | `rtl/boot/` | Banks, armed boots and boot flags (`bank_ctrl`) |
 | `rtl/link/` | The ESP32 link and its identity registers |
 | `rtl/usb/` | The USB full-speed device |
@@ -21,7 +22,7 @@ Each design is a `top_<name>.v` in `boards/upduino31/`.
 
 | Design | What it is |
 |---|---|
-| `lpc_com` | The device: BIOS serving, the COM port and Super I/O, the boot control port, the mailbox, flash lending, USB and the ESP32 link |
+| `lpc_com` | The device: BIOS serving, the COM port and Super I/O, the boot control port, the mailbox, flash transfers for the ESP32, the SMBus, USB and the ESP32 link |
 | `lpc_serve` | BIOS serving on its own, with a logic analyser capture of the bus. Used to bring up serving on the 1.6 |
 | `lpc_probe` | Passive: times a cold boot and reports it over the UART ([Measurements](measurements.md#cold-boot-timing)) |
 | `lpc_iolog` | Passive: logs every LPC cycle except memory reads, and power and `LRESET#` events, with timestamps ([Measurements](measurements.md#a-xenium-on-the-same-bus)) |
@@ -89,9 +90,13 @@ The banks start from build parameters: serving on, `LFRAME#` abort on, the defau
 
 `mailbox` is the console port of the [programmer protocol](programmer-protocol.md#console-port): four I/O ports at `0x0B00`, with a 512-byte FIFO each way to the ESP32 over the link.
 
-## Flash lending
+## Flash transfers
 
-`flash_share` hands the flash to the ESP32. When the ESP32 asks, and the console has gone 1ms without a BIOS read (or is in reset), it stops the flash reader, floats its flash pins and grants it. Until the ESP32 gives it back, BIOS reads are answered with 0xFF at once and counted. The registers are in [Link](link.md#flash).
+The FPGA is the flash's only master while it runs. `flash_share` hands the flash to the ESP32's transfers: when the ESP32 asks, and the console has gone 1ms without a BIOS read (or is in reset), it stops the flash reader and grants it. Until the ESP32 gives it back, BIOS reads are answered with 0xFF at once and counted. `flash_cmd` runs the transfers, up to 1KB from its buffer, full duplex at 12MHz, with the flash pins switched to it while granted. The registers are in [Link](link.md#flash).
+
+## SMBus
+
+`smbus` is a byte-level master (start, write, read and stop, one command at a time from the ESP32) and a capture of one address's transfers into a 512-entry block RAM. The lines are synchronised and filtered for 3 clocks. The registers are in [Link](link.md#smbus).
 
 ## USB device
 
@@ -114,13 +119,9 @@ The banks start from build parameters: serving on, `LFRAME#` abort on, the defau
 
 The registers and the behaviour the ESP32's driver relies on are in [Link](link.md#usb).
 
-## LED
-
-Blue while serving reads, green when idle, red for COM output, blinking red when there's no 12MHz clock.
-
 ## Resources and timing
 
-`lpc_com` takes 4479 of the UP5K's 5280 logic cells (84%). Its clocks reach:
+`lpc_com` takes 4588 of the UP5K's 5280 logic cells (86%), close to the most that places: the same design at 4662 cells doesn't. Its clocks reach:
 
 | Clock | Needs | Reaches |
 |---|---|---|

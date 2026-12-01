@@ -234,14 +234,15 @@ def cmd_link(link, a):
     elif a.what == "test":
         t0 = time.time()
         for i in range(a.count):
-            v = os.urandom(4)
-            link_write(link, 0x0C, v)
-            _, r = link_read(link, 0x0C, 4)
+            # The flash command buffer, space 2
+            v = os.urandom(1024)
+            link_write(link, 0, v, space=2)
+            _, r = link_read(link, 0, len(v), space=2)
             if r != v:
                 raise LinkError(f"pass {i}: wrote {v.hex(' ')}, read {r.hex(' ')}")
             if i % 20 == 0:
                 print(f"\r{i}/{a.count}", end="", flush=True)
-        print(f"\r{a.count} scratch write/read passes ok in {time.time() - t0:.1f} s")
+        print(f"\r{a.count} buffer write/read passes ok in {time.time() - t0:.1f} s")
 
 def cmd_usb(link, a):
     if a.what == "start":

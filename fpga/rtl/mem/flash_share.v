@@ -1,7 +1,7 @@
-// Lends the BIOS flash to the ESP32. Once REQ is set and the console has gone QUIET_CLKS
-// without a BIOS read, or is in reset, the streamer is held in reset and GRANT rises; the
-// top then floats the flash pins. Clearing REQ hands them back at once. BIOS reads in the
-// meantime get 0xFF and are counted in FLASH_MISS.
+// Hands the flash to the ESP32's commands (flash_cmd). Once REQ is set and the console has
+// gone QUIET_CLKS without a BIOS read, or is in reset, the streamer is held in reset and
+// GRANT rises. Clearing REQ hands the flash back at once. BIOS reads in the meantime get
+// 0xFF and are counted in FLASH_MISS.
 `default_nettype none
 
 module flash_share #(
@@ -71,7 +71,8 @@ module flash_share #(
         ff_ack <= hold_l && req && !ff_ack;
         if (hold_l && req && !ff_ack) miss_tog <= ~miss_tog;
     end
-    assign s_req    = req && !hold_l;
+    // Not gated by hold_l: the streamer is held in reset then, and its ack isn't used
+    assign s_req    = req;
     assign ack      = hold_l ? ff_ack : s_ack;
     assign ack_data = hold_l ? 8'hFF : s_data;
 endmodule

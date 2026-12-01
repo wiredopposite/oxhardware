@@ -39,10 +39,12 @@ module spi_stream (
     reg [23:0] next_addr;
 
     reg        v0, v1;
-    reg [23:0] a0, a1;
+    // The buffered bytes are the last ones read: nm1 = next_addr - 1, nm2 = next_addr - 2
+    reg [23:0] nm1, nm2;
     reg [7:0]  d0, d1;
 
     wire        full     = v0 && v1;
+    wire [23:0] a0       = v1 ? nm2 : nm1;
     // The compares are registered for timing, so 'settle' holds off a decision for a
     // clock after the buffer head changes.
     wire [23:0] base     = v0 ? a0 : next_addr;
@@ -71,10 +73,14 @@ module spi_stream (
     wire        byte_done = (state == S_DATA) && !phase && pend && (rxbits == 3'd7);
     wire [7:0]  byte_val  = {rx[6:0], spi_miso};
 
+    // Registered: it reaches every register here
+    reg rst_q = 1'b1;
+    always @(posedge clk) rst_q <= rst;
+
     always @(posedge clk) begin
         ack       <= 1'b0;
         restarted <= 1'b0;
-        if (rst) begin
+        if (rst_q) begin
             settle   <= 1'b0;
             state    <= S_WAKE;
             spi_cs_n <= 1'b1;
@@ -100,7 +106,7 @@ module spi_stream (
                 ack_data <= d0;
             end
             if (pop) begin
-                v0 <= v1; a0 <= a1; d0 <= d1; v1 <= 1'b0;
+                v0 <= v1; d0 <= d1; v1 <= 1'b0;
             end
             if (do_restart) begin
                     restarted <= 1'b1;
@@ -174,14 +180,16 @@ module spi_stream (
                         end
                         if (byte_done) begin
                             next_addr <= next_addr + 1'b1;
+                            nm1       <= next_addr;
+                            nm2       <= nm1;
                             if (pop) begin
-                                if (v1) begin a0 <= a1; d0 <= d1; v0 <= 1'b1;
-                                              a1 <= next_addr; d1 <= byte_val; v1 <= 1'b1; end
-                                else    begin a0 <= next_addr; d0 <= byte_val; v0 <= 1'b1; end
+                                if (v1) begin d0 <= d1; v0 <= 1'b1;
+                                              d1 <= byte_val; v1 <= 1'b1; end
+                                else    begin d0 <= byte_val; v0 <= 1'b1; end
                             end else if (!v0) begin
-                                a0 <= next_addr; d0 <= byte_val; v0 <= 1'b1;
+                                d0 <= byte_val; v0 <= 1'b1;
                             end else begin
-                                a1 <= next_addr; d1 <= byte_val; v1 <= 1'b1;
+                                d1 <= byte_val; v1 <= 1'b1;
                             end
                         end else if (!full || pop) begin
                             spi_sck <= 1'b0;

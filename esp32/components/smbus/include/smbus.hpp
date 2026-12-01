@@ -1,7 +1,7 @@
 #pragma once
 
-// The console's SMBus. A slave at 0x60, and a master only for each transfer; the MCPX is
-// the other master, so transfers that lose arbitration are retried.
+// The console's SMBus, through the FPGA's master. The MCPX is the other master, so
+// transfers that lose arbitration are retried.
 
 #include <cstddef>
 #include <cstdint>

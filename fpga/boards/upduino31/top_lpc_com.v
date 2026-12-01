@@ -1,14 +1,10 @@
 // lpc_com: the UPduino design the ESP32 runs with. BIOS serving from the active bank,
-// the COM port and Super I/O, the boot control port, the mailbox, flash sharing and the
-// USB device. COM data goes to the UART pins at a fixed 115200 8N1.
-// LED: blue serving, green idle, red COM output, red blinking without the 12MHz clock.
+// the COM port and Super I/O, the boot control port, the mailbox, flash commands for the
+// ESP32, the SMBus master and capture, and the USB device. COM data goes to the UART pins at a fixed 115200 8N1.
 `default_nettype none
 
 module top_lpc_com (
     input  wire       clk12,
-    output wire       led_red,
-    output wire       led_green,
-    output wire       led_blue,
     output wire       uart_tx,
     input  wire       uart_rx,
     input  wire       lpc_clk,
@@ -29,14 +25,16 @@ module top_lpc_com (
     // D+/D- through 27R, 1.5k from usb_pu to D+
     inout  wire       usb_dp,
     inout  wire       usb_dn,
-    output wire       usb_pu
+    output wire       usb_pu,
+    inout  wire       smb_sda,
+    inout  wire       smb_scl
 );
     localparam integer BAUD_DIV = 208;
 
-    wire clk, clk48, pll_locked, rst, clk_lf;
+    wire clk, clk48, pll_locked, rst;
     upduino31_clocks #(.DUAL(1)) u_clk (
         .clk12(clk12), .clk_sys(clk), .clk_2x(clk48), .pll_locked(pll_locked), .rst(rst),
-        .clk_lf(clk_lf)
+        .clk_lf()
     );
 
     wire lreset_n;
@@ -95,10 +93,11 @@ module top_lpc_com (
         .restarted(restarted),
         .spi_cs_n(f_cs_n), .spi_sck(f_sck), .spi_mosi(f_mosi), .spi_miso(flash_miso)
     );
-    wire f_float = tgt_in_reset || fs_grant;
-    assign flash_csn  = f_float ? 1'bz : f_cs_n;
-    assign flash_sck  = f_float ? 1'bz : f_sck;
-    assign flash_mosi = f_float ? 1'bz : f_mosi;
+    // The ESP32's commands have the flash while it's granted
+    wire e_cs_n, e_sck, e_mosi;
+    assign flash_csn  = fs_grant ? e_cs_n : f_cs_n;
+    assign flash_sck  = fs_grant ? e_sck  : f_sck;
+    assign flash_mosi = fs_grant ? e_mosi : f_mosi;
 
     wire        sio_cfg, sio_active;
     wire [15:0] sio_base;
@@ -188,7 +187,8 @@ module top_lpc_com (
     wire        usb_oe, usb_dp_o, usb_dn_o, usb_pu_en, usb_hit, usb_irq, usb_irq_lvl;
     wire [7:0]  usb_rdata, usb_bdata;
     wire        armed, irq, bank_hit, l_rd_sent, l_idle, mbx_hit, mbx_irq, mbx_sts, fs_hit;
-    wire [7:0]  mbx_rdata, mbx_fdata, fs_rdata;
+    wire        fc_hit, smb_hit;
+    wire [7:0]  mbx_rdata, mbx_fdata, fs_rdata, fc_rdata, fc_bdata, smb_rdata, smb_sdata;
     wire [7:0]  bank_rdata;
     wire [2:0]  l_space;
     wire [23:0] l_addr;
@@ -208,7 +208,7 @@ module top_lpc_com (
     wire lclk_run, lclk_chg;
     lclk_detect u_lclk (.lclk(lpc_clk), .clk(clk), .running(lclk_run), .changed(lclk_chg));
 
-    link_regs #(.BOARD_ID(8'h01), .FEATURES(16'h025F)) u_regs (
+    link_regs #(.BOARD_ID(8'h01), .FEATURES(16'h0C5F)) u_regs (
         .clk(clk), .wr(l_wr && l_space == 3'd0), .addr(l_addr[15:0]), .wdata(l_wdata),
         .rdata(reg_rdata), .lreset_n(lrst_s[1]), .lclk_running(lclk_run),
         .served_pulse(served_pulse),
@@ -241,6 +241,23 @@ module top_lpc_com (
         .req(req), .ack(ack), .ack_data(ack_data),
         .s_req(s_req), .s_ack(s_ack), .s_data(s_data)
     );
+    flash_cmd u_fc (
+        .clk(clk), .grant(fs_grant),
+        .wr(l_wr && l_space == 3'd0), .addr(l_addr[15:0]), .wdata(l_wdata),
+        .rdata(fc_rdata), .hit(fc_hit),
+        .b_wr(l_wr && l_space == 3'd2), .b_addr(l_addr[9:0]), .b_rdata(fc_bdata),
+        .spi_cs_n(e_cs_n), .spi_sck(e_sck), .spi_mosi(e_mosi), .spi_miso(flash_miso)
+    );
+    wire smb_sda_lo, smb_scl_lo;
+    smbus u_smb (
+        .clk(clk),
+        .wr(l_wr && l_space == 3'd0), .addr(l_addr[15:0]), .wdata(l_wdata),
+        .rdata(smb_rdata), .hit(smb_hit),
+        .s_addr(l_addr[9:0]), .s_rdata(smb_sdata),
+        .sda_in(smb_sda), .scl_in(smb_scl), .sda_lo(smb_sda_lo), .scl_lo(smb_scl_lo)
+    );
+    assign smb_sda = smb_sda_lo ? 1'b0 : 1'bz;
+    assign smb_scl = smb_scl_lo ? 1'b0 : 1'bz;
     usb_core u_usb (
         .clk48(clk48), .clk(clk), .rst(rst),
         .dp_in(usb_dp), .dn_in(usb_dn), .dp_out(usb_dp_o), .dn_out(usb_dn_o), .oe(usb_oe),
@@ -255,30 +272,10 @@ module top_lpc_com (
     assign usb_pu = usb_pu_en ? 1'b1 : 1'bz;
 
     assign l_rdata = l_mbx ? mbx_fdata : (l_space == 3'd1) ? usb_bdata :
+                     (l_space == 3'd2) ? fc_bdata : (l_space == 3'd4) ? smb_sdata :
                      (l_space != 3'd0) ? 8'h00 :
                      bank_hit ? bank_rdata : mbx_hit ? mbx_rdata : fs_hit ? fs_rdata :
-                     usb_hit ? usb_rdata : reg_rdata;
-
-    reg [21:0] act = 0, com_act = 0;
-    always @(posedge clk) begin
-        if (served_pulse) act <= {22{1'b1}};
-        else if (act != 0)       act <= act - 1'b1;
-        if (utx_valid && utx_ready) com_act <= {22{1'b1}};
-        else if (com_act != 0)      com_act <= com_act - 1'b1;
-    end
-    reg [12:0] lf_cnt = 0;
-    always @(posedge clk_lf) lf_cnt <= lf_cnt + 1'b1;
-
-    SB_RGBA_DRV #(
-        .CURRENT_MODE("0b1"),
-        .RGB0_CURRENT("0b000001"), .RGB1_CURRENT("0b000001"), .RGB2_CURRENT("0b000001")
-    ) u_rgb (
-        .CURREN(1'b1), .RGBLEDEN(1'b1),
-        .RGB0PWM(pll_locked && act == 0 && com_act == 0),
-        .RGB1PWM(pll_locked && act != 0),
-        .RGB2PWM((!pll_locked && lf_cnt[12]) || (pll_locked && com_act != 0)),
-        .RGB0(led_green), .RGB1(led_blue), .RGB2(led_red)
-    );
+                     fc_hit ? fc_rdata : smb_hit ? smb_rdata : usb_hit ? usb_rdata : reg_rdata;
 endmodule
 
 `default_nettype wire

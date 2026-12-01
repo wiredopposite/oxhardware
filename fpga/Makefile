@@ -28,7 +28,7 @@ RTL_hello     := $(UART_RTL)
 RTL_lpc_probe := $(UART_RTL) rtl/probe/lpc_sniff.v boards/$(BOARD)/$(BOARD)_clocks.v
 RTL_lpc_iolog := $(UART_RTL) rtl/probe/lpc_sniff.v rtl/common/spram64.v boards/$(BOARD)/$(BOARD)_clocks.v
 RTL_lpc_serve := $(UART_RTL) rtl/lpc/lpc_target.v rtl/mem/spi_stream.v rtl/common/word_report.v rtl/probe/trace_buf.v rtl/common/trace_dump.v boards/$(BOARD)/$(BOARD)_clocks.v
-RTL_lpc_com   := $(UART_RTL) rtl/lpc/lpc_target.v rtl/lpc/lreset_filter.v rtl/lpc/lclk_detect.v rtl/lpc/com16550.v rtl/lpc/superio_cfg.v rtl/common/async_fifo.v rtl/mem/spi_stream.v rtl/link/link_slave.v rtl/link/link_regs.v rtl/lpc/bootctl_port.v rtl/boot/bank_ctrl.v rtl/common/mbx_fifo.v rtl/lpc/mailbox.v rtl/mem/flash_share.v $(USB_RTL) boards/$(BOARD)/$(BOARD)_clocks.v
+RTL_lpc_com   := $(UART_RTL) rtl/lpc/lpc_target.v rtl/lpc/lreset_filter.v rtl/lpc/lclk_detect.v rtl/lpc/com16550.v rtl/lpc/superio_cfg.v rtl/common/async_fifo.v rtl/mem/spi_stream.v rtl/link/link_slave.v rtl/link/link_regs.v rtl/lpc/bootctl_port.v rtl/boot/bank_ctrl.v rtl/common/mbx_fifo.v rtl/lpc/mailbox.v rtl/mem/flash_share.v rtl/mem/flash_cmd.v rtl/smbus/smbus.v $(USB_RTL) boards/$(BOARD)/$(BOARD)_clocks.v
 
 RTL := $(RTL_$(DESIGN)) boards/$(BOARD)/$(TOP).v
 
@@ -54,7 +54,7 @@ $(HEAD_HEX):
 
 $(BUILD)/$(TOP).json: $(RTL)
 	python -c "import os; os.makedirs('$(BUILD)', exist_ok=True)"
-	yosys -q $(VERSION_DEFS) -l $(BUILD)/yosys.log -p "synth_ice40 -top $(TOP) -json $@" $(RTL)
+	yosys -q $(VERSION_DEFS) -l $(BUILD)/yosys.log -p "synth_ice40 -dffe_min_ce_use 4 -top $(TOP) -json $@" $(RTL)
 
 $(BUILD)/$(TOP).asc: $(BUILD)/$(TOP).json $(PCF) $(CLKPY)
 	nextpnr-ice40 -q -l $(BUILD)/nextpnr.log --up5k --package sg48 --freq $(FREQ) $(PNR_EXTRA) --pcf $(PCF) --json $< --asc $@

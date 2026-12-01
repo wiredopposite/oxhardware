@@ -28,27 +28,18 @@ module link_regs #(
     input  wire        served_pulse,
     input  wire        armed
 );
-    reg [7:0]  scratch [0:3];
     reg [7:0]  reset_count = 8'd0;
-    reg [31:0] read_count = 32'd0;
     reg        lreset_q = 1'b0;
     reg        served_any = 1'b0;
-
-    initial begin
-        scratch[0] = 8'd0; scratch[1] = 8'd0; scratch[2] = 8'd0; scratch[3] = 8'd0;
-    end
 
     always @(posedge clk) begin
         lreset_q <= lreset_n;
         if (lreset_q && !lreset_n) begin
             reset_count <= reset_count + 1'b1;
-            read_count  <= 32'd0;
             served_any  <= 1'b0;
         end else if (served_pulse) begin
-            read_count <= read_count + 1'b1;
             served_any <= 1'b1;
         end
-        if (wr && addr[15:2] == 14'h0003) scratch[addr[1:0]] <= wdata;
     end
 
     always @(posedge clk) begin
@@ -63,13 +54,8 @@ module link_regs #(
             16'h0007: rdata <= BOARD_ID;
             16'h0008: rdata <= FEATURES[7:0];
             16'h0009: rdata <= FEATURES[15:8];
-            16'h000C, 16'h000D, 16'h000E, 16'h000F: rdata <= scratch[addr[1:0]];
             16'h0021: rdata <= {4'd0, armed, served_any, lclk_running, lreset_n};
             16'h0024: rdata <= reset_count;
-            16'h002C: rdata <= read_count[7:0];
-            16'h002D: rdata <= read_count[15:8];
-            16'h002E: rdata <= read_count[23:16];
-            16'h002F: rdata <= read_count[31:24];
             default:  rdata <= 8'd0;
         endcase
     end

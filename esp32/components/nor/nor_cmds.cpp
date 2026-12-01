@@ -1,3 +1,4 @@
+#include "cfg_bus.hpp"
 #include "host_link.hpp"
 #include "nor.hpp"
 
@@ -75,6 +76,58 @@ void CrcCmd(Args &args, Reply &reply)
     }
 }
 
+// The same with the FPGA held in reset (oxctl fpga read/write): the whole flash,
+// bitstream area included
+bool NeedHeld(Reply &reply)
+{
+    if (!CfgBus::Held()) {
+        reply.Fail(Error::Failed, "FPGA not held (fpga hold first)");
+        return false;
+    }
+    return true;
+}
+
+void HeldIdCmd(Args &, Reply &reply)
+{
+    uint8_t id[3];
+    if (NeedHeld(reply)) {
+        if (ReadId(id)) {
+            reply.Put(id, 3);
+        }
+        else {
+            reply.Fail(Error::Failed, "SPI error");
+        }
+    }
+}
+
+void HeldReadCmd(Args &args, Reply &reply)
+{
+    if (NeedHeld(reply)) {
+        ReadCmd(args, reply);
+    }
+}
+
+void HeldEraseCmd(Args &args, Reply &reply)
+{
+    if (NeedHeld(reply)) {
+        EraseCmd(args, reply);
+    }
+}
+
+void HeldWriteCmd(Args &args, Reply &reply)
+{
+    if (NeedHeld(reply)) {
+        WriteCmd(args, reply);
+    }
+}
+
+void HeldCrcCmd(Args &args, Reply &reply)
+{
+    if (NeedHeld(reply)) {
+        CrcCmd(args, reply);
+    }
+}
+
 }
 
 void RegisterCommands()
@@ -84,6 +137,11 @@ void RegisterCommands()
     HostLink::Register(HostLink::Cmd::NorErase, EraseCmd);
     HostLink::Register(HostLink::Cmd::NorWrite, WriteCmd);
     HostLink::Register(HostLink::Cmd::NorCrc, CrcCmd);
+    HostLink::Register(HostLink::Cmd::FlashId, HeldIdCmd);
+    HostLink::Register(HostLink::Cmd::FlashRead, HeldReadCmd);
+    HostLink::Register(HostLink::Cmd::FlashErase, HeldEraseCmd);
+    HostLink::Register(HostLink::Cmd::FlashWrite, HeldWriteCmd);
+    HostLink::Register(HostLink::Cmd::FlashCrc, HeldCrcCmd);
 }
 
 }

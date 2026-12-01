@@ -44,7 +44,7 @@ SPI mode 0, with the ESP32 as master. The module has no GPIO18 or GPIO23 (they'r
 
 ## Config bus and FPGA control
 
-These let the ESP32 hold the FPGA in reset and program its flash. The UPduino's FT232H is on the same nets and lets go of them when `iceprog` isn't running, so never run `iceprog` while the ESP32 is using the flash.
+These let the ESP32 hold the FPGA in reset and program its flash directly. While the FPGA runs, the ESP32 reaches the flash through it over the link. The UPduino's FT232H is on the same nets and lets go of them when `iceprog` isn't running, so never run `iceprog` while the ESP32 is using the flash.
 
 | Signal | UPduino | ESP32 devkit | Notes |
 |---|---|---|---|
@@ -72,11 +72,10 @@ None of the ESP32's strapping pins (IO0, IO2, IO5, IO12, IO15) are used, so an u
 | COM UART TX / RX | 2 / 46 | To a 3.3V USB serial adapter, for the kernel debugger |
 | USB D+ / D- | 19 / 18 | 27Ω each, to the console's controller port |
 | USB pull-up | 13 | 1.5kΩ from pin 13 to D+ |
+| SMBus SDA / SCL | 9 / 10 | LPC header 14 / 13. The console's pull-ups only |
 
 | Signal | Console | ESP32 devkit | Notes |
 |---|---|---|---|
-| SMBus SDA | LPC header 14 | IO33 (J3-7) | The console's pull-ups only |
-| SMBus SCL | LPC header 13 | IO13 (J3-11) | |
 | Power button | Front panel, power switch line | IO4 | Open-drain from the ESP32, low is pressed |
 | Eject button | Front panel, eject switch line | IO8 | The same |
 
@@ -96,8 +95,8 @@ On a 1.6 the FPGA has to hold `LFRAME#` low to hide its reads from the onboard f
 
 ## Pins in use
 
-**UPduino:** 2, 4, 13, 14 to 17 (flash), 18, 19, 20 (12MHz), 23, 25, 26, 27, 31, 32, 34, 36, 37, 38, 39 to 41 (LED), 42 to 48. Pin 35 can't be used while the PLL runs. Free: 3, 6, 9, 10, 11, 12, 21, 28.
+**UPduino:** 2, 4, 9, 10, 13, 14 to 17 (flash), 18, 19, 20 (12MHz), 23, 25, 26, 27, 31, 32, 34, 36, 37, 38, 42 to 48. Pin 35 can't be used while the PLL runs. Free: 3, 6, 11, 12, 21, 28, and 39 to 41 (the LED).
 
-**ESP32 devkit:** IO1 and IO3 (USB UART), 4, 8, 13, 19, 20, 21, 22, 25, 26, 27, 32, 33, 34, 35, 36. Free: 7, 14 (pulses during boot), 37, 38, 39, and the strapping pins 0, 2, 5, 12 and 15 with care.
+**ESP32 devkit:** IO1 and IO3 (USB UART), 4, 8, 19, 20, 21, 22, 25, 26, 27, 32, 34, 35, 36. Free: 7, 13, 14 (pulses during boot), 33, 37, 38, 39, and the strapping pins 0, 2, 5, 12 and 15 with care.
 
 The UPduino's 12MHz oscillator reaches pin 20 only with R16 "OSC" shorted.

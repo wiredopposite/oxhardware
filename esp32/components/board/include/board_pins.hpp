@@ -21,7 +21,4 @@ inline constexpr gpio_num_t FpgaCdone = GPIO_NUM_35;
 inline constexpr gpio_num_t PowerBtn = GPIO_NUM_4;
 inline constexpr gpio_num_t EjectBtn = GPIO_NUM_8;
 
-inline constexpr gpio_num_t SmbSda = GPIO_NUM_33;
-inline constexpr gpio_num_t SmbScl = GPIO_NUM_13;
-
 }

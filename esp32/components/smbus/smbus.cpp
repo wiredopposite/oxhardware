@@ -1,11 +1,8 @@
 #include "smbus.hpp"
 
-#include "board_pins.hpp"
-#include "driver/gpio.h"
-#include "driver/i2c_master.h"
-#include "driver/i2c_slave.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "fpga_link.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -14,132 +11,116 @@ namespace Smbus {
 namespace {
 const char *Tag = "smbus";
 
-constexpr uint32_t ClockHz = 100000;
-constexpr int TimeoutMs = 25;
+using FpgaLink::Space;
+
+constexpr uint16_t RegFeatures = 0x0008;
+constexpr uint16_t FeatureSmbus = 1u << 11;
+constexpr uint16_t RegCtrl = 0x0300;
+constexpr uint16_t RegData = 0x0303;
+
+constexpr uint8_t OpStart = 1;
+constexpr uint8_t OpStop = 2;
+constexpr uint8_t OpWrite = 3;
+constexpr uint8_t OpReadAck = 4;
+constexpr uint8_t OpReadNak = 5;
+constexpr uint8_t OpRelease = 7;
+
+constexpr uint8_t StBusy = 0x01;
+constexpr uint8_t StNak = 0x02;
+constexpr uint8_t StLost = 0x04;
+
+// A byte takes about 110us; a start waits for the MCPX's transfer to end. Polls are at
+// least 20us apart, so this is over 25ms
+constexpr int OpPolls = 1250;
 constexpr int Tries = 3;
-constexpr uint16_t SlaveAddr = 0x60;
 
 SemaphoreHandle_t Lock;
-i2c_slave_dev_handle_t Slave;
 
-void Release()
+enum class Result { Ok, Nak, Lost, Fail };
+
+// Runs one master operation and waits for it
+Result Op(uint8_t op, uint8_t *data = nullptr)
 {
-    const gpio_num_t pins[] = {Pins::SmbSda, Pins::SmbScl};
-    for (gpio_num_t pin : pins) {
-        gpio_reset_pin(pin);
-        gpio_set_direction(pin, GPIO_MODE_INPUT);
-        gpio_set_pull_mode(pin, GPIO_FLOATING);
+    if (op == OpWrite && !FpgaLink::Write(Space::Regs, RegData, data, 1)) {
+        return Result::Fail;
     }
-}
-
-// The default state: a slave on I2C1. No clock stretching (the ESP32's slave can't), so
-// it never holds SCL; it only ACKs its address for now.
-void StartSlave()
-{
-    i2c_slave_config_t sc = {};
-    sc.i2c_port = I2C_NUM_1;
-    sc.sda_io_num = Pins::SmbSda;
-    sc.scl_io_num = Pins::SmbScl;
-    sc.clk_source = I2C_CLK_SRC_DEFAULT;
-    sc.send_buf_depth = 32;
-    sc.slave_addr = SlaveAddr;
-    sc.addr_bit_len = I2C_ADDR_BIT_LEN_7;
-    if (i2c_new_slave_device(&sc, &Slave) != ESP_OK) {
-        ESP_LOGE(Tag, "slave at 0x%02X failed to start", SlaveAddr);
-        Slave = nullptr;
-        Release();
+    if (!FpgaLink::Write(Space::Regs, RegCtrl, &op, 1)) {
+        return Result::Fail;
     }
-}
-
-void StopSlave()
-{
-    if (Slave) {
-        i2c_del_slave_device(Slave);
-        Slave = nullptr;
-    }
-    Release();
-}
-
-bool LinesHigh()
-{
-    return gpio_get_level(Pins::SmbSda) && gpio_get_level(Pins::SmbScl);
-}
-
-// The console's MCPX is a master on the same bus: wait until both lines have been high
-// for longer than any SCL high or low period, so we don't start inside its transfer.
-bool WaitIdle()
-{
-    for (int ms = 0; ms < TimeoutMs; ms++) {
-        int quiet = 0;
-        while (quiet < 12 && LinesHigh()) {
-            esp_rom_delay_us(5);
-            quiet++;
+    uint8_t st;
+    for (int polls = 0;; polls++) {
+        if (!FpgaLink::Read(Space::Regs, RegCtrl, &st, 1) || st == 0xFF) {
+            return Result::Fail;
         }
-        if (quiet == 12) {
-            return true;
+        if (!(st & StBusy)) {
+            break;
         }
-        vTaskDelay(1);
+        if (polls == OpPolls) {
+            const uint8_t rel = OpRelease;
+            FpgaLink::Write(Space::Regs, RegCtrl, &rel, 1);
+            return Result::Fail;
+        }
+        esp_rom_delay_us(20);
     }
-    return false;
+    if (st & StLost) {
+        return Result::Lost;
+    }
+    if (op == OpWrite && (st & StNak)) {
+        return Result::Nak;
+    }
+    if ((op == OpReadAck || op == OpReadNak) &&
+        !FpgaLink::Read(Space::Regs, RegData, data, 1)) {
+        return Result::Fail;
+    }
+    return Result::Ok;
 }
 
-esp_err_t Once(uint8_t addr, const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len)
+Result Once(uint8_t addr, const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len)
 {
-    i2c_master_bus_config_t bc = {};
-    bc.i2c_port = I2C_NUM_0;
-    bc.sda_io_num = Pins::SmbSda;
-    bc.scl_io_num = Pins::SmbScl;
-    bc.clk_source = I2C_CLK_SRC_DEFAULT;
-    bc.glitch_ignore_cnt = 7;
-    bc.flags.enable_internal_pullup = false;
-    i2c_master_bus_handle_t bus;
-    esp_err_t err = i2c_new_master_bus(&bc, &bus);
-    if (err != ESP_OK) {
-        return err;
+    uint8_t b = uint8_t(addr << 1);
+    Result r = Op(OpStart);
+    if (r == Result::Ok) {
+        r = Op(OpWrite, &b);
     }
-    i2c_device_config_t dc = {};
-    dc.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-    dc.device_address = addr & 0x7F;
-    dc.scl_speed_hz = ClockHz;
-    i2c_master_dev_handle_t dev;
-    err = i2c_master_bus_add_device(bus, &dc, &dev);
-    if (err == ESP_OK) {
-        err = rx_len ? i2c_master_transmit_receive(dev, tx, tx_len, rx, rx_len, TimeoutMs)
-                     : i2c_master_transmit(dev, tx, tx_len, TimeoutMs);
-        i2c_master_bus_rm_device(dev);
+    for (size_t i = 0; r == Result::Ok && i < tx_len; i++) {
+        b = tx[i];
+        r = Op(OpWrite, &b);
     }
-    i2c_del_master_bus(bus);
-    Release();
-    return err;
+    if (r == Result::Ok && rx_len) {
+        b = uint8_t(addr << 1 | 1);
+        r = Op(OpStart);
+        if (r == Result::Ok) {
+            r = Op(OpWrite, &b);
+        }
+        for (size_t i = 0; r == Result::Ok && i < rx_len; i++) {
+            r = Op(i + 1 < rx_len ? OpReadAck : OpReadNak, &rx[i]);
+        }
+    }
+    // Arbitration lost leaves the bus to the other master: no stop
+    if (r != Result::Lost && Op(OpStop) != Result::Ok && r == Result::Ok) {
+        r = Result::Fail;
+    }
+    return r;
 }
 
+// The MCPX is the other master on the bus, so a transfer that loses arbitration is retried
 bool Xfer(uint8_t addr, const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_len)
 {
     xSemaphoreTake(Lock, portMAX_DELAY);
-    esp_err_t err = ESP_FAIL;
+    Result r = Result::Fail;
     for (int i = 0; i < Tries; i++) {
-        if (WaitIdle()) {
-            StopSlave();
-            err = Once(addr, tx, tx_len, rx, rx_len);
-            StartSlave();
-        }
-        else {
-            err = ESP_ERR_TIMEOUT;
-        }
-        if (err == ESP_OK) {
+        r = Once(addr, tx, tx_len, rx, rx_len);
+        if (r == Result::Ok || r == Result::Nak) {
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(2));
     }
-    if (!LinesHigh()) {
-        ESP_LOGW(Tag, "bus low after a transfer (SDA %d SCL %d)", gpio_get_level(Pins::SmbSda),
-                 gpio_get_level(Pins::SmbScl));
-    }
     xSemaphoreGive(Lock);
-    if (err != ESP_OK) {
-        ESP_LOGD(Tag, "0x%02X: %s", addr, esp_err_to_name(err));
+    if (r != Result::Ok) {
+        ESP_LOGD(Tag, "0x%02X: %s", addr, r == Result::Nak ? "NAK" : r == Result::Lost ?
+                 "arbitration lost" : "failed");
     }
-    return err == ESP_OK;
+    return r == Result::Ok;
 }
 
 }
@@ -147,7 +128,11 @@ bool Xfer(uint8_t addr, const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx
 void Init()
 {
     Lock = xSemaphoreCreateMutex();
-    StartSlave();
+    uint8_t f[2];
+    if (!FpgaLink::Read(Space::Regs, RegFeatures, f, sizeof(f)) || f[0] == 0xFF ||
+        !((f[0] | f[1] << 8) & FeatureSmbus)) {
+        ESP_LOGW(Tag, "FPGA design has no SMBus master");
+    }
 }
 
 bool ReadByte(uint8_t addr, uint8_t reg, uint8_t *val)

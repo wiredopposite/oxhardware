@@ -108,14 +108,14 @@ module link_slave (
                 end
                 default: begin
                     if (is_rd) begin
-                        if (!noinc) addr <= addr + 1'b1;
+                        if (!noinc) addr[15:0] <= addr[15:0] + 1'b1;
                         rd_sent <= (idx == 3'd5);
                         rd <= 1'b1;
                     end else begin
                         wdata <= rx_byte;
                         wr <= 1'b1;
                     end
-                    if (!is_rd && idx == 3'd5 && !noinc) addr <= addr + 1'b1;
+                    if (!is_rd && idx == 3'd5 && !noinc) addr[15:0] <= addr[15:0] + 1'b1;
                 end
             endcase
         end

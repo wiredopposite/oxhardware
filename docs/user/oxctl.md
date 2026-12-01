@@ -191,7 +191,7 @@ These are for working on the device itself.
 |---|---|
 | `link info` | The FPGA design's version, board and features, and the LPC reset state. |
 | `link probe` | Checks the link wiring. |
-| `link test [--count N]` | Writes and reads back the scratch register `N` times, 200 by default. |
+| `link test [--count N]` | Writes 1KB to the FPGA's flash transfer buffer and reads it back, `N` times, 200 by default. Not while a flash transfer runs. |
 | `link read ADDR [--len N] [--space S]` | Reads FPGA registers, see [Link](../dev/link.md#registers). `S` is 0 registers (default), 1 USB slots, 2 ROM flash reads, 3 FIFOs. |
 | `link write ADDR HEXBYTES [--space S]` | Writes them, e.g. `link write 0x0C 01020304`. |
 | `link irq` | How many FPGA interrupts the ESP32 has taken, by bit. |

@@ -126,10 +126,7 @@ An entry is: role (1, the protocol's `Role`), bank (1, the `ACTIVE_BANK` format,
 
 ## SMBus
 
-The console's SMBus (LPC header pins 13 and 14) is wired to the ESP32. It's slow and has no hard timing.
-
-- **Master** (I2C0, 100kHz): reads the SMC (`0x10`) for the tray, fan and boot reason, the temperature sensor (`0x4C`) and the EEPROM (`0x54`), and sends the SMC's reset, power cycle and power off. The MCPX is the other master: transfers are short, start only once the bus is idle, and lost arbitration is retried. The master only exists for one transfer and is torn down after, so a failed transfer can't leave the console's bus held, which would make its boot fail.
-- **Slave** (I2C1 on the same pins, address `0x60`): the default state, back after every master transfer. No clock stretching, so it never holds the bus. For now it only acknowledges its address.
+The console's SMBus (LPC header pins 13 and 14) is wired to the FPGA, and the ESP32 runs transfers through the FPGA's byte-level master ([Link](link.md#smbus)). It reads the SMC (`0x10`) for the tray, fan and boot reason, the temperature sensor (`0x4C`) and the EEPROM (`0x54`), and sends the SMC's reset, power cycle and power off. The MCPX is the other master: transfers are short, start only once the bus is idle, and lost arbitration is retried. An operation that doesn't finish within 25ms has the FPGA release the lines, so a failed transfer can't leave the console's bus held, which would make its boot fail.
 
 Turning the console on isn't possible over SMBus. That's the front-panel button, below.
 

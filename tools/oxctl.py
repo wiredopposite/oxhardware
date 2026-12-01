@@ -7,6 +7,8 @@ import sys
 import time
 import zlib
 
+import serial
+
 import oxkd
 from oxlink import Link, LinkError, Reader, wait_forever
 
@@ -363,8 +365,33 @@ def prog(link, mode, action, payload=b"", timeout=2.0):
         raise LinkError("prog: malformed reply")
     if status:
         name = PROG_STATUS[status] if status < len(PROG_STATUS) else f"status {status}"
-        raise ProgError(status, f"prog: {name}")
+        raise ProgError(status, PROG_MESSAGES.get(name, f"The device refused it ({name})"))
     return body
+
+# What each status means, and what to do about it
+PROG_MESSAGES = {
+    "ConsoleOn": "The console is on. Turn it off first: oxctl xbox off",
+    "ProgrammerBusy": "The device is busy with another upload or update. Wait for it to finish",
+    "LayoutInvalid": "The device's flash layout isn't set up",
+    "NotStarted": "The upload was dropped by the device. Run the command again",
+    "BadSize": "The device won't take that size. ROMs are 256KB, 512KB or 1MB, "
+               "and a Loader or Diag ROM is 256KB",
+    "BadOffset": "The upload went past its own end. Run the command again",
+    "BadCommand": "The device doesn't support that. Its firmware may be older than this oxctl: "
+                  "oxctl prog info shows its protocol version",
+    "FlashError": "Writing the device's flash failed",
+    "CrcMismatch": "The data didn't arrive intact. Run the command again, "
+                   "with the console off for a ROM upload",
+    "NotFound": "There's no such entry. oxctl rom list shows the IDs",
+    "Protected": "That ROM is in use and can't be changed: the current Loader, System, Diag "
+                 "or retail BIOS, or the one the console is running",
+    "NoSpace": "There isn't enough free space on the device. oxctl rom list shows what's there, "
+               "and oxctl rom delete ID frees space",
+    "ConsoleOff": "The console is off. Turn it on first: oxctl xbox power",
+    "SmbusError": "The console's SMBus didn't answer",
+    "Fragmented": "There's enough free space in total, but not in one run. "
+                  "oxctl rom compact SIZE moves entries to make one",
+}
 
 class ProgError(LinkError):
     def __init__(self, status, msg):
@@ -497,7 +524,7 @@ def rom_list(link):
             return rows
         first = got[-1][0] + 1
 
-def rom_upload(link, data, kind, name, flags, compact):
+def rom_upload(link, data, kind, name, flags):
     """Uploads and commits; returns the commit reply."""
     begin = struct.pack("<BBHI33s", UPLOAD_TYPES[kind], 0, 0, len(data), name.encode()[:32])
     try:
@@ -505,9 +532,7 @@ def rom_upload(link, data, kind, name, flags, compact):
     except ProgError as e:
         if e.status != PROG_STATUS.index("Fragmented"):
             raise
-        if not compact:
-            sys.exit("no free run of that size until entries are moved: "
-                     "add --compact, or run rom compact first")
+        print("==> No free run of that size, moving entries", flush=True)
         rom_compact(link, len(data))
         prog(link, MODE_UPLOAD, UP_BEGIN, begin)
     try:
@@ -543,7 +568,7 @@ def kd_session(link, com, a):
             prog(link, MODE_ROM, ROM_DELETE, bytes([row[0]]))
     print(f"==> Uploading {a.file} ({len(data)} bytes)", flush=True)
     # Booted once, not the power-button ROM: the boot watch keeps it across its resets
-    entry = ROM_ENTRY.unpack_from(rom_upload(link, data, "user", a.name, 0x04, True))[0]
+    entry = ROM_ENTRY.unpack_from(rom_upload(link, data, "user", a.name, 0x04))[0]
 
     print("==> Turning the Xbox on", flush=True)
     link.request(CONSOLE_PRESS, bytes([0]))
@@ -578,7 +603,9 @@ def cmd_kd(link, com, a):
 
 def cmd_rom(link, a):
     args = a.args
-    need = lambda n, usage: len(args) >= n or sys.exit(f"rom {a.what}: {usage}")
+    def need(n, usage, about):
+        if len(args) < n:
+            sys.exit(f"usage: oxctl rom {a.what} {usage}\n{about}")
     if a.what == "list":
         rows = rom_list(link)
         if not rows:
@@ -588,7 +615,8 @@ def cmd_rom(link, a):
             print(f"{eid:3}  {ROLES[role] if role < len(ROLES) else role:6}  slot {bank & 0x3F:2}  "
                   f"{size // 1024:5} K  CRC {crc:08X}  {rom_name(name):32} {fl}")
     elif a.what == "upload":
-        need(1, "FILE [--name N] [--type T] [--user] [--boot]")
+        need(1, "FILE [--name NAME] [--type user|loader|system|diag|retail] [--user] [--boot]",
+             "Adds the ROM in FILE to the device. Turn the console off first.")
         data = open(args[0], "rb").read()
         if a.type == "retail" and len(data) > 256 * 1024:
             # Its slot is 256KB: a larger dump has to be the same 256KB repeated
@@ -598,7 +626,7 @@ def cmd_rom(link, a):
         name = a.name or os.path.splitext(os.path.basename(args[0]))[0]
         flags = (0x01 if a.trial else 0) | (0x02 if a.user else 0) | (0x04 if a.boot else 0)
         t0 = time.time()
-        body = rom_upload(link, data, a.type, name, flags, a.compact)
+        body = rom_upload(link, data, a.type, name, flags)
         e = ROM_ENTRY.unpack_from(body)
         print(f"entry {e[0]}: slot {e[2] & 0x3F}, {e[4] // 1024} K, CRC {e[5]:08X}, "
               f"{time.time() - t0:.1f} s"
@@ -607,7 +635,8 @@ def cmd_rom(link, a):
             link.request(SMC_POWER, bytes([0x01]))
             print("console reset")
     elif a.what == "download":
-        need(2, "ID|active OUT")
+        need(2, "ID|active OUT",
+             "Saves ROM entry ID, or the ROM the console is running, to the file OUT.")
         begin = bytes([1, 0]) if args[0] == "active" else bytes([0, int(args[0], 0)])
         size, crc = struct.unpack("<II", prog(link, MODE_DOWNLOAD, DOWN_BEGIN, begin))
         out = bytearray()
@@ -622,23 +651,23 @@ def cmd_rom(link, a):
         open(args[1], "wb").write(out)
         print(f"{size} bytes to {args[1]} (CRC {crc:08X})")
     elif a.what == "delete":
-        need(1, "ID")
+        need(1, "ID", "Deletes ROM entry ID. oxctl rom list shows the IDs.")
         prog(link, MODE_ROM, ROM_DELETE, bytes([int(args[0], 0)]))
         print("deleted")
     elif a.what == "rename":
-        need(2, "ID NAME")
+        need(2, "ID NAME", "Renames ROM entry ID.")
         prog(link, MODE_ROM, ROM_RENAME, struct.pack("<B33s", int(args[0], 0),
                                                     args[1].encode()[:32]))
         print("renamed")
     elif a.what == "user":
-        need(1, "ID|none")
+        need(1, "ID|none", "Makes user ROM entry ID the one the power button boots, or none for System.")
         prog(link, MODE_ROM, ROM_SET_USER, bytes([0xFF if args[0] == "none" else int(args[0], 0)]))
         print("power-button ROM set")
     elif a.what == "compact":
-        need(1, "SIZE (256K, 512K or 1M)")
+        need(1, "SIZE", "Moves ROMs so there's one free run for a ROM of SIZE: 256K, 512K or 1M.")
         rom_compact(link, parse_size(args[0]))
     elif a.what == "boot":
-        need(1, "ID [--reset]")
+        need(1, "ID [--reset]", "Boots ROM entry ID once, from the next reset, or now with --reset.")
         prog(link, MODE_CONTROL, CTL_BOOT, bytes([int(args[0], 0), 1 if a.reset else 0]))
         print("armed" + (", console reset" if a.reset else " for the next reset"))
 
@@ -706,8 +735,6 @@ def main():
     s.add_argument("--type", choices=list(UPLOAD_TYPES), default="user")
     s.add_argument("--user", action="store_true", help="upload: make it the power-button ROM")
     s.add_argument("--boot", action="store_true", help="upload: boot it from the next reset")
-    s.add_argument("--compact", action="store_true",
-                   help="upload: move entries if there is room but no free run")
     s.add_argument("--trial", action="store_true",
                    help="upload: a Loader or System, current only once it confirms")
     s.add_argument("--reset", action="store_true", help="boot, upload: reset the console now")
@@ -751,10 +778,13 @@ def main():
 
     quiet = not a.verbose and a.group != "monitor"
     show_text = lambda b: print(b.decode(errors="replace"), end="")
-    link = Link(a.port, a.baud,
-                on_log=(lambda s: None) if quiet else None,
-                on_event=(lambda i, d: None) if quiet else None,
-                on_text=(lambda b: None) if quiet else show_text)
+    try:
+        link = Link(a.port, a.baud,
+                    on_log=(lambda s: None) if quiet else None,
+                    on_event=(lambda i, d: None) if quiet else None,
+                    on_text=(lambda b: None) if quiet else show_text)
+    except serial.SerialException:
+        sys.exit(f"Can't open {a.port}: it doesn't exist, or another program has it open")
     try:
         if a.group == "kd":
             cmd_kd(link, com, a)

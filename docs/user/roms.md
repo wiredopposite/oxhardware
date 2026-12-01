@@ -51,7 +51,7 @@ From the console, OpenOX's boot menu has a Banks page for the same: upload a ROM
 
 An image that repeats its first 256KB or 512KB is stored as that, since the console sees the same bytes either way.
 
-If there's room in total but no free run of slots the right size, the upload fails with `Fragmented`, and `rom compact` (or `--compact` on the upload) moves entries to make one.
+If there's room in total but no free run of slots the right size, `oxctl` moves entries to make one before uploading. `rom compact` does the same on its own.
 
 ## Updates
 

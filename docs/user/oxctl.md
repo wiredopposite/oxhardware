@@ -84,7 +84,6 @@ See [ROMs](roms.md) for the library itself: the roles, slots and what boots when
 | `--user` | Also make it the power-button ROM. |
 | `--boot` | Also boot it once, from the next power-on or reset. |
 | `--trial` | For a Loader or System update: it boots once on trial and only replaces the old one after it confirms. See [Boot flow](../dev/boot-flow.md#trial-updates). |
-| `--compact` | If there's room in total but no free run the right size, moves entries to make one. Without it, the upload stops and says so. |
 | `--reset` | Resets the console through the SMC once the upload is done. |
 
 ## The console

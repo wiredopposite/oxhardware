@@ -34,6 +34,7 @@ module spi_stream (
     reg [7:0]  rx;
     reg [2:0]  rxbits;
     reg        phase;
+    reg [1:0]  cph;
     reg        pend;
     reg [7:0]  gap;
     reg [23:0] next_addr;
@@ -86,6 +87,7 @@ module spi_stream (
             spi_cs_n <= 1'b1;
             spi_sck  <= 1'b0;
             phase    <= 1'b0;
+            cph      <= 2'd0;
             pend     <= 1'b0;
             v0 <= 1'b0; v1 <= 1'b0;
             gap      <= 8'd4;
@@ -97,6 +99,7 @@ module spi_stream (
             spi_cs_n <= 1'b1;
             spi_sck  <= 1'b0;
             phase    <= 1'b0;
+            cph      <= 2'd0;
             pend     <= 1'b0;
             v0 <= 1'b0; v1 <= 1'b0;
         end else begin
@@ -113,6 +116,7 @@ module spi_stream (
                     spi_cs_n  <= 1'b1;
                     spi_sck   <= 1'b0;
                     phase     <= 1'b0;
+                    cph       <= 2'd0;
                     pend      <= 1'b0;
                     v0 <= 1'b0; v1 <= 1'b0;
                     tx        <= {8'h03, req_addr};
@@ -127,17 +131,19 @@ module spi_stream (
                 if (gap != 0 && state == S_WAKE) begin
                     gap <= gap - 1'b1;
                 end else if (!(do_restart && state == S_CMD)) begin
+                    // MOSI moves a clock away from both SCK edges, so it can't couple into one
                     spi_cs_n <= 1'b0;
-                    if (!phase) begin
-                        spi_mosi <= tx[31];
+                    cph      <= cph + 1'b1;
+                    if (cph == 2'd0) begin
                         spi_sck  <= 1'b0;
-                        phase    <= 1'b1;
-                    end else begin
+                    end else if (cph == 2'd1) begin
+                        spi_mosi <= tx[31];
+                    end else if (cph == 2'd2) begin
                         spi_sck <= 1'b1;
-                        phase   <= 1'b0;
                         tx      <= {tx[30:0], 1'b0};
                         nbits   <= nbits - 1'b1;
                         if (nbits == 6'd1) begin
+                            cph <= 2'd0;
                             if (state == S_WAKE) begin
                                 state <= S_WAKEGAP;
                                 gap   <= 8'd120;      // tRES1, 3us

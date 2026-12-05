@@ -52,7 +52,7 @@ module top_lpc_com (
     wire [1:0]  bank_size;
     reg  [7:0]  base_l = 8'h04;
     reg  [23:0] mask_l = 24'h03FFFF;
-    reg         serve_en = 1'b1, lframe_abort = 1'b1, io_en = 1'b1;
+    reg         serve_en = 1'b1, lframe_abort = 1'b1, io_en = 1'b1, sio_en = 1'b1;
     always @(posedge lpc_clk) begin
         base_l       <= bank_base;
         mask_l       <= (bank_size == 2'd2) ? 24'h0FFFFF :
@@ -60,6 +60,7 @@ module top_lpc_com (
         serve_en     <= lpc_ctrl[0];
         lframe_abort <= lpc_ctrl[2];
         io_en        <= lpc_ctrl[4];
+        sio_en       <= lpc_ctrl[5];
     end
     wire [15:0] io_addr, io_addr_nxt;
     wire        io_write, io_addr_last, io_hit, io_rd, io_wr;
@@ -104,12 +105,14 @@ module top_lpc_com (
     wire [7:0]  sio_rdata, com_rdata;
     reg  [15:0] com_base = 16'h03F8;
     reg         sel_idx = 1'b0, sel_data = 1'b0, com_hit = 1'b0;
+    // With the Super I/O off neither its ports nor the COM port answer, so a kernel's probe
+    // finds nothing; the boot control and mailbox ports are unaffected
     always @(posedge lpc_clk) begin
         com_base <= sio_active ? sio_base : 16'h03F8;
         if (io_addr_last) begin
-            sel_idx  <= (io_addr_nxt == 16'h002E);
-            sel_data <= (io_addr_nxt == 16'h002F);
-            com_hit  <= (io_addr_nxt[15:3] == com_base[15:3]);
+            sel_idx  <= sio_en && (io_addr_nxt == 16'h002E);
+            sel_data <= sio_en && (io_addr_nxt == 16'h002F);
+            com_hit  <= sio_en && (io_addr_nxt[15:3] == com_base[15:3]);
         end
     end
     wire sio_hit = (sel_idx && (io_write || sio_cfg)) || (sel_data && sio_cfg);

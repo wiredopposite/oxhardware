@@ -8,7 +8,7 @@
 `default_nettype none
 
 module bank_ctrl #(
-    parameter [7:0]  LPC_CTRL_INIT     = 8'h15,      // SERVE_EN, LFRAME_ABORT, IO_EN
+    parameter [7:0]  LPC_CTRL_INIT     = 8'h35,      // SERVE_EN, LFRAME_ABORT, IO_EN, SIO_EN
     parameter [7:0]  ROM_BASE_64K      = 8'h04,
     parameter [15:0] BOOTCTL_BASE_INIT = 16'h00E0
 ) (

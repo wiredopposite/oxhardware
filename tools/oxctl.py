@@ -316,6 +316,20 @@ def cmd_smbus(link, a):
                      + a.value.to_bytes(width, "little"))
         print("ok")
 
+LPC_CTRL, LPC_CTRL_SIO = 0x20, 0x20
+
+def cmd_sio(link, a):
+    _, r = link_read(link, LPC_CTRL, 1)
+    ctrl = r[0]
+    if a.what != "status":
+        # Bit 3 reads back the arm, so writing it back keeps an armed boot
+        ctrl = ctrl | LPC_CTRL_SIO if a.what == "on" else ctrl & ~LPC_CTRL_SIO
+        link_write(link, LPC_CTRL, bytes([ctrl]))
+        _, r = link_read(link, LPC_CTRL, 1)
+        ctrl = r[0]
+    print(f"Super I/O and COM port {'on' if ctrl & LPC_CTRL_SIO else 'off'} "
+          "(until the FPGA reloads)")
+
 CONSOLE_STATE, CONSOLE_PRESS = 0x0410, 0x0411
 CONSOLE_STATES = ["unknown (FPGA not answering)", "off", "reset", "running"]
 
@@ -699,6 +713,8 @@ def main():
     s.add_argument("file", nargs="?")
     s.add_argument("--addr", type=lambda x: int(x, 0), default=0)
     s.add_argument("--len", type=lambda x: int(x, 0), default=0)
+    s = sub.add_parser("sio", help="the Super I/O and COM port the console's kernel probes for")
+    s.add_argument("what", choices=["status", "on", "off"])
     s = sub.add_parser("smbus")
     s.add_argument("what", choices=["read", "write"])
     s.add_argument("addr", type=lambda x: int(x, 0))
@@ -796,6 +812,8 @@ def main():
             cmd_fpga(link, a)
         elif a.group == "smbus":
             cmd_smbus(link, a)
+        elif a.group == "sio":
+            cmd_sio(link, a)
         elif a.group == "xbox":
             cmd_xbox(link, a)
         elif a.group == "link":

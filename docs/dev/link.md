@@ -85,7 +85,7 @@ Space 0. 8-bit registers, multi-byte ones little-endian and committed when the h
 
 | Address | Name | Access | Description |
 |---|---|---|---|
-| `0x20` | `LPC_CTRL` | RW | Bit 0 serving on, 2 `LFRAME#` abort, 3 arm at reset (self-clearing), 4 I/O ports on |
+| `0x20` | `LPC_CTRL` | RW | Bit 0 serving on, 2 `LFRAME#` abort, 3 arm at reset (self-clearing), 4 I/O ports on, 5 Super I/O and COM port on (the boot control and mailbox ports only need bit 4) |
 | `0x21` | `LPC_STATUS` | RW | Bit 0 `LRESET#`, 1 LCLK running, 2 served a read since reset, 3 a bank is armed, 4 `CONFIGURED`. Only bit 4 is written: the ESP32 sets it once it has set the FPGA up, and any reload clears it ([Boot flow](boot-flow.md#fpga-reloads)) |
 | `0x22` | `ACTIVE_BANK` | RW | Bits 5:0 slot (256KB units from the ROM base), bits 7:6 size (0 256KB, 1 512KB, 2 1MB). The slot is aligned to the size. Set to 0, the Loader, at every reset with nothing armed |
 | `0x23` | `PENDING_BANK` | RW | The same format. Served for one boot after an arm |

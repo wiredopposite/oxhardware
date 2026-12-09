@@ -33,4 +33,6 @@ See [docs/README.md](docs/README.md).
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE). Submodules keep their own licenses.
+Copyright (c) 2026 wiredopposite
+
+GPL-3.0-or-later: you can redistribute and/or modify this under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE). Submodules keep their own licenses.
